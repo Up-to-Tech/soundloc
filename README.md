@@ -1,5 +1,7 @@
 # SoundLoc
 
+Interactive explainer with a live in-browser copy of the engine: https://up-to-tech.github.io/soundloc/
+
 Find where a sound comes from in a room, an office or a building. You need a few cheap
 microphones on one multichannel USB audio interface, a laptop, and this program.
 

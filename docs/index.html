@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SoundLoc engine</title>
+<meta name="claude:search" content="An interactive explainer of a sound-source localisation engine. Click a floor plan to place a sound, change reverberation and noise, and watch cross-correlation and a branch-and-bound search find it among eight microphones. Below are the pipeline, simulated benchmark results and a build-versus-buy price comparison with acoustic cameras. Also called acoustic localisation, SRP-PHAT, TDOA or a DIY acoustic camera.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1217);--ink:light-dark(#10131a,#e8eaef);--mute:light-dark(#5b6170,#9aa1b0);--line:light-dark(#dde0e6,#2a2f3a);--floor:light-dark(#f4f6f9,#161b23);--c1:light-dark(#c1121f,#ff5a63);--c2:light-dark(#0b4f8a,#6fb2ee);--band:light-dark(#0b4f8a,#0b2d4d);--bandink:#fff}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Literata,Georgia,serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-weight:600;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,4.6vw,52px);max-width:22ch}
+h2{font-size:clamp(26px,3vw,36px);margin-bottom:12px;max-width:30ch}
+h3{font-size:18px;line-height:1.25;margin-bottom:4px}
+p{margin:0 0 12px;max-width:68ch}
+header.band{background:var(--band);color:var(--bandink)}
+header p{color:#d8e6f3;font-size:17px;margin-top:14px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:16px 28px;margin-top:28px}
+.figs b{display:block;font-size:clamp(30px,3.4vw,44px);line-height:1;font-weight:600}
+.figs span{display:block;color:#d8e6f3;font-size:14px;margin-top:6px}
+.lab{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:28px;align-items:start}
+@media(max-width:900px){.lab{grid-template-columns:minmax(0,1fr)}}
+.room{position:relative}
+#room{width:100%;display:block;touch-action:none;cursor:crosshair;border-radius:4px}
+.hint{color:var(--mute);font-size:14px;margin-top:6px}
+.ctl{display:grid;gap:14px}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+button,.seg label{font:inherit;font-size:15px;min-height:44px;padding:8px 14px;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:6px;cursor:pointer}
+.seg input{position:absolute;opacity:0;pointer-events:none}
+.seg label:has(input:checked){background:var(--c2);border-color:var(--c2);color:#fff}
+.seg label:has(input:focus-visible),button:focus-visible,input[type=range]:focus-visible{outline:3px solid var(--c1);outline-offset:2px}
+button.go{background:var(--c1);border-color:var(--c1);color:#fff}
+.row{display:grid;grid-template-columns:9.5em minmax(0,1fr) 4.5em;align-items:center;gap:10px;font-size:15px}
+.row output{text-align:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--c2);height:44px;margin:0}
+.chk{display:flex;align-items:center;gap:10px;font-size:15px;min-height:44px}
+.chk input{width:22px;height:22px;accent-color:var(--c2)}
+.out{border-top:3px solid var(--ink);padding-top:12px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.out b{display:block;font-size:28px;line-height:1.1;font-variant-numeric:tabular-nums}
+.out span{font-size:13px;color:var(--mute)}
+#err{color:var(--c1)}
+#note{font-size:14px;color:var(--mute);margin:0}
+.gcc{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.gcc figure{margin:0}.gcc canvas{width:100%;height:84px;display:block}
+.gcc figcaption,.wavecap{font-size:13px;color:var(--mute)}
+#waves{width:100%;height:240px;display:block;margin-top:8px}
+.alt{background:var(--floor)}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:22px 28px;margin-top:20px;counter-reset:s}
+.steps div{border-top:2px solid var(--ink);padding-top:10px}
+.steps p{font-size:15px;margin:0}
+.steps .k{color:var(--c1);font-weight:600}
+.bench{display:grid;gap:18px;margin-top:18px}
+.sc{display:grid;grid-template-columns:minmax(0,15em) minmax(0,1fr);gap:8px 22px;align-items:start}
+@media(max-width:700px){.sc{grid-template-columns:minmax(0,1fr)}}
+.sc h3{font-size:16px;font-weight:600}.sc small{display:block;color:var(--mute);font-size:13px;font-weight:400}
+.bars{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+@media(max-width:520px){.bars{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.bar{font-size:13px}
+.bar i{display:block;height:10px;background:var(--line);border-radius:2px;margin:4px 0}
+.bar i b{display:block;height:100%;background:var(--c2);border-radius:2px}
+.bar.bad i b{background:var(--c1)}
+.bar.bad{color:var(--c1)}
+.extra{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:22px;margin-top:28px}
+.extra b{display:block;font-size:34px;line-height:1;font-weight:600}
+.extra span{font-size:14px;color:var(--mute)}
+.mkt{display:grid;gap:10px;margin-top:18px}
+.m{display:grid;grid-template-columns:minmax(0,17em) minmax(0,1fr) 6.5em;gap:14px;align-items:center;font-size:15px}
+@media(max-width:700px){.m{grid-template-columns:minmax(0,1fr) 6em}.m i{grid-column:1/-1;grid-row:2}}
+.m small{display:block;color:var(--mute);font-size:13px}
+.m i{display:block;height:16px;background:var(--line);border-radius:2px}
+.m i b{display:block;height:100%;background:var(--c2);border-radius:2px;min-width:3px}
+.m.us i b{background:var(--c1)}.m.us{font-weight:600}
+.m em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px;margin-top:28px}
+@media(max-width:800px){.two{grid-template-columns:minmax(0,1fr)}}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+td,th{text-align:left;padding:8px 10px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600}
+td:last-child,th:last-child{text-align:right;white-space:nowrap}
+ul{padding-left:20px;margin:0}li{margin-bottom:8px;max-width:66ch}
+.src{font-size:13px;color:var(--mute);margin-top:14px}
+footer.band{border-top:1px solid var(--line);font-size:14px;color:var(--mute)}
+code{font-size:14px;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<header class="band">
+<div class="wrap">
+<h1>Eight €25 microphones place a clap to within a centimetre</h1>
+<p>SoundLoc listens through 8 mics wired to one USB interface. It finds where each sound came from in 3D, even in a reverberant room. The full kit costs about €550, against €3,000 to €23,000 for an acoustic camera that only gives a direction.</p>
+<div class="figs">
+<div><b>0.6 cm</b><span>median clap error, simulated 6 × 5 m living room</span></div>
+<div><b>€550</b><span>interface, 8 mics and cables</span></div>
+<div><b>2°</b><span>median direction error with a 16-mic array</span></div>
+<div><b>1–4 s</b><span>to locate one sound in Python</span></div>
+</div>
+</div>
+</header>
+
+<section class="band" id="demo">
+<div class="wrap">
+<h2>Click the floor plan to make a sound</h2>
+<p>Your browser runs a reduced copy of the engine. It simulates what each mic hears, cross-correlates every pair of mics, then searches for the point where all the time differences agree.</p>
+<div class="lab">
+<div class="room">
+<canvas id="room" aria-label="Floor plan of an 8 by 6 metre room with 8 microphones; click to place the sound"></canvas>
+<p class="hint">Room 8 × 6 × 3 m, seen from above. Blue squares show the cells that branch-and-bound examined. The red glow shows the steered response power at the height of the sound.</p>
+</div>
+<div class="ctl">
+<div class="seg" role="radiogroup" aria-label="Sound">
+<label><input type="radio" name="kind" id="k-clap" value="clap" checked>Clap</label>
+<label><input type="radio" name="kind" id="k-knock" value="knock">Knock</label>
+<label><input type="radio" name="kind" id="k-voice" value="voice">Voice</label>
+<label><input type="radio" name="kind" id="k-beep" value="beep">Beep</label>
+</div>
+<div class="row"><label for="rt">Reverberation (RT60)</label><input type="range" id="rt" min="0.2" max="1.5" step="0.1" value="0.6"><output id="rto">0.6 s</output></div>
+<div class="row"><label for="snr">Signal to noise at 3 m</label><input type="range" id="snr" min="0" max="40" step="1" value="20"><output id="snro">20 dB</output></div>
+<div class="row"><label for="hz">Sound height</label><input type="range" id="hz" min="0.2" max="2.8" step="0.1" value="1.2"><output id="hzo">1.2 m</output></div>
+<label class="chk"><input type="checkbox" id="gate" checked>Precedence gating (keep 10 ms after each mic's first arrival)</label>
+<div class="seg" role="radiogroup" aria-label="View">
+<label><input type="radio" name="view" id="v-bb" value="bb" checked>Search cells</label>
+<label><input type="radio" name="view" id="v-srp" value="srp">Power map</label>
+<button class="go" id="again" type="button">New random sound</button>
+</div>
+<div class="out">
+<div><b id="err">–</b><span>position error</span></div>
+<div><b id="cells">–</b><span>cells examined</span></div>
+<div><b id="ms">–</b><span>time in this browser</span></div>
+</div>
+<p id="note"></p>
+<div class="gcc" id="gcc"></div>
+</div>
+</div>
+<canvas id="waves" aria-label="What each microphone heard"></canvas>
+<p class="wavecap">What each mic heard over the first 120 ms. The shaded part is what gating keeps; the tick marks the true direct arrival.</p>
+</div>
+</section>
+
+<section class="band alt" id="how">
+<div class="wrap">
+<h2>Seven steps from a sound to a position</h2>
+<div class="steps" id="steps"></div>
+</div>
+</section>
+
+<section class="band" id="bench">
+<div class="wrap">
+<h2>Impulsive sounds land within 30 cm in open spaces; tones and blocked mics do not</h2>
+<p>Each scenario was simulated with an image-source room model at 20 dB SNR. The bars show the share of sounds placed within 30 cm, with the median error beside each. Red marks the cases under 75%.</p>
+<div class="bench" id="benchrows"></div>
+<div class="extra">
+<div><b>0.6 cm</b><span>median hotspot error for a knock repeated 8 times behind shelves, 12 mics, all within 1.2 cm</span></div>
+<div><b>1.4 cm</b><span>median mic position error after clap calibration with heights entered; worst 2.8 cm</span></div>
+<div><b>1.6 m</b><span>worst calibration error without heights: 1 run in 5 folded into its mirror image</span></div>
+<div><b>2.0°</b><span>median direction error with a 4 × 4 MEMS array (p90 3.5°)</span></div>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="market">
+<div class="wrap">
+<h2>Build: acoustic cameras cost 5 to 40 times more and give only a direction</h2>
+<p>Acoustic cameras show a sound map over a video image from where you hold them. None gives a logged 3D position across a whole room around the clock, and that is what this need calls for. Buy one only for ultrasonic leak or partial-discharge inspection.</p>
+<div class="mkt" id="mkt"></div>
+<p class="src">Prices are approximate public or list prices found in December 2026, converted roughly to euros. gfai tech acoustic cameras are sold on quote only.</p>
+<div class="two">
+<div>
+<h3>The kit</h3>
+<div class="scroll"><table>
+<thead><tr><th>Item</th><th>Price</th></tr></thead>
+<tbody id="kit"></tbody>
+</table></div>
+</div>
+<div>
+<h3>What still limits it</h3>
+<ul>
+<li>It needs line of sight. With 8 low mics behind two shelving units, the median error reached 34–82 cm. Twelve ceiling-height mics fixed claps and voices.</li>
+<li>Steady tones such as beepers are placed only to 20–30 cm, by first-arrival timing.</li>
+<li>Each sound takes 1–4 s in Python, which suits logging but not tracking a moving source.</li>
+<li>All results so far are simulated. The next step is an afternoon of tests with the real kit.</li>
+</ul>
+</div>
+</div>
+</div>
+</section>
+
+<footer class="band"><div class="wrap">Source: <a href="https://github.com/Up-to-Tech/soundloc">github.com/Up-to-Tech/soundloc</a>. Run it with <code>pip install -e .</code> then <code>soundloc demo</code>.</div></footer>
+
+<script>
+{
+const fs=16000,C=343,N=8192,A=4096,U=4,Rm=[8,6,3],T0=0.035;
+const mics=[[0.3,0.3,0.5],[7.7,0.3,2.5],[7.7,5.7,0.5],[0.3,5.7,2.5],[4.0,0.2,1.5],[4.0,5.8,2.0],[0.2,3.0,1.0],[7.8,3.0,1.2]];
+const M=mics.length,pairs=[];
+for(let i=0;i<M;i++)for(let j=i+1;j<M;j++)pairs.push([i,j]);
+const maxTau=Math.hypot(...Rm)/C,L=Math.ceil(maxTau*fs*U)+8;
+const st={kind:'clap',rt:0.6,snr:20,hz:1.2,gate:true,view:'bb',x:5.6,y:2.1,seed:7};
+let res=null;
+const $=id=>document.getElementById(id);
+
+const steps=[
+['Detect','An onset detector follows the background noise and fires when a sound rises 12 dB above it.'],
+['Gate','For each mic, only the first 10 ms after its own first arrival is kept, as human hearing does. Late echoes cannot form false peaks.'],
+['Correlate','GCC-PHAT runs on all 28 mic pairs. It is weighted by each frequency\'s signal-to-noise ratio, measured in the half second before the sound.'],
+['Search','Branch-and-bound splits the room into an octree. A max-filtered correlation bounds the score of every cell, so the global peak is found with a guarantee, using at most 12,000 cells.'],
+['Refine','A Nelder–Mead step gives sub-centimetre resolution. Agreement between pairs gives a confidence and an uncertainty ring.'],
+['Fall back','Tones, with spectral flatness under 0.05, switch to first-arrival timing. A compact array switches to direction only.'],
+['Accumulate','Repeated sounds form a hotspot, the densest cluster of fixes within 0.4 m, which settles even when single fixes are fooled.']];
+$('steps').innerHTML=steps.map(([k,t])=>`<div><h3 class="k">${k}</h3><p>${t}</p></div>`).join('');
+
+const bench=[
+['Living room','6 × 5 × 2.7 m, RT60 0.4 s, 8 mics',[[0.6,100],[0.4,100],[0.5,100],[29.3,50]]],
+['Open office','15 × 10 × 3 m, RT60 0.8 s, 8 mics',[[1.3,100],[0.5,100],[2.3,88],[20.5,75]]],
+['Hall or warehouse','25 × 15 × 6 m, RT60 1.5 s, 8 mics',[[0.7,100],[0.6,88],[0.9,100],[31.9,50]]],
+['Cluttered office, 8 low mics','10 × 8 m, 2 shelving units, RT60 0.6 s',[[33.9,50],[60.9,25],[81.9,25],[72.8,0]]],
+['Cluttered office, 12 high mics','same room, 2 mics per aisle at ceiling height',[[0.6,88],[32.7,50],[1.1,75],[38.0,38]]],
+['Budget kit, 6 mics','living room',[[0.5,100],[19.3,50],[0.5,88],[10.9,88]]]];
+const kinds=['Clap','Knock','Voice','Beep'];
+$('benchrows').innerHTML=bench.map(([n,d,v])=>`<div class="sc"><h3>${n}<small>${d}</small></h3><div class="bars">${v.map(([m,p],i)=>`<div class="bar${p<75?' bad':''}">${kinds[i]} · ${p}%<i><b style="width:${p}%"></b></i>median ${m} cm</div>`).join('')}</div></div>`).join('');
+
+const mkt=[
+['Fluke ii900 acoustic imager','handheld, direction over a camera image',23000],
+['FLIR Si124 acoustic camera','industrial inspection, about A$35,700',21500],
+['FLIR Si124-LD Plus','leak detection model, about $14,800',14000],
+['Sorama CAM64','64-mic array, about $3,200 in 2019',3000],
+['CRYSOUND POCKET','early-bird price $899',850],
+['SoundLoc, 8 distributed mics','3D position anywhere in the room',550,1],
+['SoundLoc with a miniDSP UMA-16 v2','direction only, a DIY acoustic camera',340,1],
+['ReSpeaker XVF3800','4-mic voice array, direction of speech',55]];
+$('mkt').innerHTML=mkt.map(([n,d,p,us])=>`<div class="m${us?' us':''}"><div>${n}<small>${d}</small></div><i><b style="width:${p/230}%"></b></i><em>€${p.toLocaleString('en')}</em></div>`).join('');
+
+const kit=[['Behringer UMC1820, 8 inputs on one shared clock','€230'],['8 × Behringer ECM8000 omni measurement mics','€200'],['8 × XLR cables, 5–15 m','€80'],['Total','about €550'],['Option: Behringer ADA8200 for 16 inputs in cluttered spaces','€200'],['Option: miniDSP UMA-16 v2 for direction mode','€300–370']];
+$('kit').innerHTML=kit.map(([a,b])=>`<tr><td>${a}</td><td>${b}</td></tr>`).join('');
+
+// ---------- maths ----------
+function fft(re,im,inv){
+  const n=re.length;
+  for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+  for(let len=2;len<=n;len<<=1){
+    const a=(inv?2:-2)*Math.PI/len,wr=Math.cos(a),wi=Math.sin(a),h=len>>1;
+    for(let i=0;i<n;i+=len){let cr=1,ci=0;
+      for(let k=0;k<h;k++){const p=i+k,q=p+h,tr=re[q]*cr-im[q]*ci,ti=re[q]*ci+im[q]*cr;
+        re[q]=re[p]-tr;im[q]=im[p]-ti;re[p]+=tr;im[p]+=ti;const t=cr*wr-ci*wi;ci=cr*wi+ci*wr;cr=t}}}
+  if(inv)for(let i=0;i<n;i++){re[i]/=n;im[i]/=n}
+}
+function rng(seed){let a=seed>>>0;const u=()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+  const g=()=>Math.sqrt(-2*Math.log(u()+1e-12))*Math.cos(2*Math.PI*u());return{u,g}}
+const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+
+function source(kind,r){
+  const s=new Float64Array(N);
+  if(kind==='clap'){for(let i=0;i<0.03*fs;i++)s[i]=r.g()*Math.exp(-i/fs/0.003)}
+  else if(kind==='knock'){let y=0;for(let i=0;i<0.08*fs;i++){const t=i/fs;y+=0.25*(r.g()-y);s[i]=3*y*Math.exp(-t/0.008)+0.6*Math.sin(2*Math.PI*180*t)*Math.exp(-t/0.02)}}
+  else if(kind==='voice'){let ph=0;const D=0.18;
+    for(let i=0;i<D*fs;i++){const t=i/fs,env=Math.min(1,t/0.02,(D-t)/0.03),f0=140*(1+0.03*Math.sin(2*Math.PI*5*t));ph+=2*Math.PI*f0/fs;let v=0;
+      for(let h=1;h<=40;h++){const f=h*f0;if(f>7000)break;v+=(Math.exp(-(((f-650)/220)**2))+0.6*Math.exp(-(((f-1200)/300)**2))+0.3*Math.exp(-(((f-2600)/450)**2))+0.04)*Math.sin(h*ph)}
+      s[i]=env*(v+0.08*r.g())}}
+  else{for(let i=0;i<0.15*fs;i++){const t=i/fs;s[i]=Math.min(1,t/0.005,(0.15-t)/0.005)*Math.sin(2*Math.PI*2000*t)}}
+  let pk=0;for(const v of s)pk=Math.max(pk,Math.abs(v));for(let i=0;i<N;i++)s[i]/=pk;
+  return s;
+}
+
+function simulate(){
+  const r=rng(st.seed),src=[st.x,st.y,st.hz],s=source(st.kind,r);
+  const Sr=Float64Array.from(s),Si=new Float64Array(N);fft(Sr,Si);
+  let e=0,n=0;for(const v of s)if(v!==0){e+=v*v;n++}
+  const sig=Math.sqrt(e/Math.max(n,1))/3,sd=sig*10**(-st.snr/20);
+  const V=Rm[0]*Rm[1]*Rm[2],S=2*(Rm[0]*Rm[1]+Rm[0]*Rm[2]+Rm[1]*Rm[2]);
+  const alpha=Math.min(0.95,0.161*V/(S*st.rt)),refl=Math.sqrt(1-alpha);
+  const dc=0.057*Math.sqrt(V/st.rt),kt=Math.sqrt(13.8/(fs*st.rt))/dc;
+  const imgs=[src];
+  for(let a=0;a<3;a++){const p=src.slice();p[a]=-src[a];imgs.push(p);const q=src.slice();q[a]=2*Rm[a]-src[a];imgs.push(q)}
+  const X=[],arr=[];
+  for(let m=0;m<M;m++){
+    const hr=new Float64Array(N),hi=new Float64Array(N);
+    const dd=dist(src,mics[m]),td=T0+dd/C;arr.push(td);
+    const i0=Math.floor((td+0.002)*fs),i1=Math.min(N,i0+Math.floor(0.3*fs));
+    for(let i=i0;i<i1;i++)hr[i]=kt*r.g()*Math.exp(-6.9*(i/fs-td)/st.rt);
+    fft(hr,hi);
+    imgs.forEach((p,k)=>{const d=dist(p,mics[m]),g=(k?refl:1)/d,tau=T0+d/C;
+      for(let f=0;f<=N/2;f++){const w=-2*Math.PI*f/N*tau*fs,cr=g*Math.cos(w),ci=g*Math.sin(w);hr[f]+=cr;hi[f]+=ci;if(f>0&&f<N/2){hr[N-f]+=cr;hi[N-f]-=ci}}});
+    for(let f=0;f<N;f++){const a=Sr[f]*hr[f]-Si[f]*hi[f],b=Sr[f]*hi[f]+Si[f]*hr[f];hr[f]=a;hi[f]=b}
+    fft(hr,hi,true);
+    const x=new Float64Array(A);for(let i=0;i<A;i++)x[i]=hr[i]+sd*r.g();
+    X.push(x);
+  }
+  return{X,arr,src};
+}
+
+function gates(X){
+  return X.map(x=>{
+    const n0=Math.floor(0.03*fs);let e=0;for(let i=0;i<n0;i++)e+=x[i]*x[i];const sd=Math.sqrt(e/n0);
+    let pk=0;for(const v of x)pk=Math.max(pk,Math.abs(v));
+    const th=Math.max(6*sd,0.15*pk);let on=n0;while(on<A&&Math.abs(x[on])<th)on++;
+    return[Math.max(0,on-Math.round(0.002*fs)),Math.min(A,on+Math.round(0.010*fs))];
+  });
+}
+
+function gccAll(X,G){
+  const F=X.map((x,m)=>{const re=new Float64Array(N),im=new Float64Array(N),[a,b]=G?G[m]:[0,A],tp=16;
+    for(let i=a;i<b;i++){const w=Math.min(1,(i-a+1)/tp,(b-i)/tp);re[i]=x[i]*w}fft(re,im);return[re,im]});
+  const UN=U*N,lo=Math.ceil(200/fs*N),hi=Math.floor(7000/fs*N);
+  return pairs.map(([i,j])=>{
+    const re=new Float64Array(UN),im=new Float64Array(UN),[ar,ai]=F[i],[br,bi]=F[j];
+    for(let f=lo;f<=hi;f++){const cr=ar[f]*br[f]+ai[f]*bi[f],ci=ai[f]*br[f]-ar[f]*bi[f],w=1/(Math.pow(Math.hypot(cr,ci),0.85)+1e-12);
+      re[f]=cr*w;im[f]=ci*w;re[UN-f]=cr*w;im[UN-f]=-ci*w}
+    fft(re,im,true);
+    const cc=new Float32Array(2*L+1);for(let k=-L;k<=L;k++)cc[k+L]=re[(k+UN)%UN];
+    let mx=0;for(const v of cc)mx=Math.max(mx,v);if(mx>0)for(let k=0;k<cc.length;k++)cc[k]/=mx;
+    return cc;
+  });
+}
+
+function srp(cc,p){
+  const d=mics.map(m=>dist(p,m));let s=0;
+  for(let k=0;k<pairs.length;k++){const[i,j]=pairs[k];let idx=Math.round((d[i]-d[j])/C*fs*U)+L;s+=cc[k][idx<0?0:idx>2*L?2*L:idx]}
+  return s;
+}
+function bound(cc,p,h){
+  const d=mics.map(m=>dist(p,m)),del=Math.ceil(2*h*Math.SQRT2/C*fs*U)+1;let s=0;
+  for(let k=0;k<pairs.length;k++){const[i,j]=pairs[k],c=cc[k],idx=Math.round((d[i]-d[j])/C*fs*U)+L;let mx=-1e9;
+    for(let q=Math.max(0,idx-del),e=Math.min(2*L,idx+del);q<=e;q++)if(c[q]>mx)mx=c[q];s+=mx}
+  return s;
+}
+
+function bnb(cc,z){
+  const heap=[],push=c=>{heap.push(c);let i=heap.length-1;while(i){const p=(i-1)>>1;if(heap[p].ub>=heap[i].ub)break;[heap[p],heap[i]]=[heap[i],heap[p]];i=p}},
+  pop=()=>{const t=heap[0],l=heap.pop();if(heap.length){heap[0]=l;let i=0;for(;;){const a=2*i+1,b=a+1;let m=i;if(a<heap.length&&heap[a].ub>heap[m].ub)m=a;if(b<heap.length&&heap[b].ub>heap[m].ub)m=b;if(m===i)break;[heap[m],heap[i]]=[heap[i],heap[m]];i=m}}return t};
+  const seen=[];let best=-1e9,bp=null;
+  const add=(x,y,h)=>{const p=[x,y,z],lb=srp(cc,p),ub=bound(cc,p,h),c={x,y,h,ub};seen.push(c);if(lb>best){best=lb;bp=p}if(ub>best)push(c)};
+  for(let x=0.5;x<8;x++)for(let y=0.5;y<6;y++)add(x,y,0.5);
+  while(heap.length&&seen.length<8000){const c=pop();if(c.ub<=best+1e-9)break;if(c.h<0.006)continue;const h=c.h/2;
+    for(const dx of[-h,h])for(const dy of[-h,h])add(c.x+dx,c.y+dy,h)}
+  for(const st2 of[0.004,0.002]){let imp=true;while(imp){imp=false;for(const dx of[-st2,0,st2])for(const dy of[-st2,0,st2]){const p=[bp[0]+dx,bp[1]+dy,z],v=srp(cc,p);if(v>best+1e-9){best=v;bp=p;imp=true}}}}
+  return{bp,seen};
+}
+
+function coarse(cc,z){
+  let b=-1e9,p=null;for(let x=0.125;x<8;x+=0.25)for(let y=0.125;y<6;y+=0.25){const v=srp(cc,[x,y,z]);if(v>b){b=v;p=[x,y,z]}}
+  for(let s=0.0625;s>0.003;s/=2){const c=p;for(const dx of[-s,0,s])for(const dy of[-s,0,s]){const q=[c[0]+dx,c[1]+dy,z],v=srp(cc,q);if(v>b){b=v;p=q}}}
+  return p;
+}
+function heat(cc,z){
+  const gw=160,gh=120,v=new Float32Array(gw*gh);let lo=1e9,hi=-1e9;
+  for(let j=0;j<gh;j++)for(let i=0;i<gw;i++){const s=srp(cc,[(i+0.5)*8/gw,(j+0.5)*6/gh,z]);v[j*gw+i]=s;if(s<lo)lo=s;if(s>hi)hi=s}
+  for(let k=0;k<v.length;k++)v[k]=(v[k]-lo)/(hi-lo||1);
+  return{gw,gh,v};
+}
+function flatness(x){
+  const re=new Float64Array(N),im=new Float64Array(N);for(let i=0;i<A;i++)re[i]=x[i];fft(re,im);
+  let lg=0,ar=0,n=0;for(let f=Math.ceil(200/fs*N);f<Math.floor(7000/fs*N);f++){const p=re[f]*re[f]+im[f]*im[f]+1e-20;lg+=Math.log(p);ar+=p;n++}
+  return Math.exp(lg/n)/(ar/n);
+}
+
+function run(){
+  const t=performance.now(),sim=simulate(),G=st.gate?gates(sim.X):null,cc=gccAll(sim.X,G),z=st.hz;
+  const {bp,seen}=bnb(cc,z),cp=coarse(cc,z),hm=heat(cc,z);
+  let near=0;sim.arr.forEach((a,m)=>{if(a<sim.arr[near])near=m});
+  res={...sim,G:G||gates(sim.X),gated:!!G,cc,bp,seen,cp,hm,fl:flatness(sim.X[near]),ms:performance.now()-t};
+  draw();
+}
+
+// ---------- drawing ----------
+const col={};
+function colours(){const s=document.createElement('span');document.body.append(s);
+  for(const k of['ink','mute','line','floor','c1','c2','bg']){s.style.color=`var(--${k})`;col[k]=getComputedStyle(s).color}s.remove()}
+const rgba=(c,a)=>c.replace(/rgba?\(([^)]+)\)/,(_,v)=>`rgba(${v.split(',').slice(0,3).join(',')},${a})`);
+function setup(cv,hgt){const w=cv.clientWidth,h=hgt??cv.clientHeight,d=devicePixelRatio||1;cv.width=w*d;cv.height=h*d;cv.style.height=h+'px';const g=cv.getContext('2d');g.setTransform(d,0,0,d,0,0);return[g,w,h]}
+const room=$('room');let geo=null;
+function drawRoom(){
+  const w=room.clientWidth,pad=Math.max(22,w*0.04),sc=(w-2*pad)/8,h=6*sc+2*pad;const[g]=setup(room,h);geo={pad,sc};
+  const T=(t,x,y)=>{g.save();g.strokeStyle=col.bg;g.lineWidth=4;g.lineJoin='round';g.strokeText(t,x,y);g.restore();g.fillText(t,x,y)};const X=x=>pad+x*sc,Y=y=>pad+(6-y)*sc;
+  g.fillStyle=col.floor;g.fillRect(X(0),Y(6),8*sc,6*sc);
+  if(res){const{gw,gh,v}=res.hm,off=document.createElement('canvas');off.width=gw;off.height=gh;const o=off.getContext('2d'),im=o.createImageData(gw,gh),m=col.c1.match(/\d+/g).map(Number);
+    for(let j=0;j<gh;j++)for(let i=0;i<gw;i++){const a=v[j*gw+i],k=((gh-1-j)*gw+i)*4;im.data[k]=m[0];im.data[k+1]=m[1];im.data[k+2]=m[2];im.data[k+3]=255*(a**(st.view==='srp'?3:5))*(st.view==='srp'?0.95:0.6)}
+    o.putImageData(im,0,0);g.imageSmoothingEnabled=true;g.drawImage(off,X(0),Y(6),8*sc,6*sc);
+    if(st.view==='bb'){g.strokeStyle=rgba(col.c2,0.45);g.lineWidth=0.8;for(const c of res.seen)g.strokeRect(X(c.x-c.h),Y(c.y+c.h),2*c.h*sc,2*c.h*sc)}}
+  g.strokeStyle=col.line;g.lineWidth=1;g.fillStyle=col.mute;g.font='13px Literata,Georgia,serif';g.textAlign='center';
+  for(let x=0;x<=8;x++){g.beginPath();g.moveTo(X(x),Y(6));g.lineTo(X(x),Y(0));g.globalAlpha=0.5;g.stroke();g.globalAlpha=1;if(x%2===0)T(x+' m',X(x),Y(0)+16)}
+  for(let y=1;y<6;y++){g.beginPath();g.moveTo(X(0),Y(y));g.lineTo(X(8),Y(y));g.globalAlpha=0.5;g.stroke();g.globalAlpha=1}
+  g.strokeStyle=col.ink;g.lineWidth=2.5;g.strokeRect(X(0),Y(6),8*sc,6*sc);
+  mics.forEach((m,i)=>{const x=X(m[0]),y=Y(m[1]);g.fillStyle=col.c2;g.beginPath();g.arc(x,y,8,0,7);g.fill();g.fillStyle=col.bg;g.beginPath();g.arc(x,y,3.2,0,7);g.fill();
+    g.fillStyle=col.ink;g.textAlign=m[0]<1?'left':m[0]>7?'right':'center';T(`M${i+1} · ${m[2]} m`,x+(m[0]<1?12:m[0]>7?-12:0),y+(m[1]<1?-14:m[1]>5?24:-14))});
+  const sx=X(st.x),sy=Y(st.y);g.strokeStyle=col.ink;g.lineWidth=2.5;g.beginPath();g.moveTo(sx-8,sy-8);g.lineTo(sx+8,sy+8);g.moveTo(sx+8,sy-8);g.lineTo(sx-8,sy+8);g.stroke();
+  if(res){const e=Math.hypot(res.bp[0]-st.x,res.bp[1]-st.y),ex=X(res.bp[0]),ey=Y(res.bp[1]);
+    g.strokeStyle=col.c1;g.lineWidth=2.5;g.beginPath();g.arc(ex,ey,14,0,7);g.stroke();
+    const ce=Math.hypot(res.cp[0]-st.x,res.cp[1]-st.y);
+    g.textAlign=st.x>6?'right':'left';g.fillStyle=col.ink;g.font='600 14px Literata,Georgia,serif';
+    const lx=sx+(st.x>6?-20:20),ly=sy+(st.y<0.8?-12:22);T(`sound · found ${e<0.01?(e*1000).toFixed(0)+' mm':(e*100).toFixed(1)+' cm'} away`,lx,ly);
+    if(ce>0.3){const cx=X(res.cp[0]),cy=Y(res.cp[1]);g.strokeStyle=col.mute;g.lineWidth=2;g.strokeRect(cx-9,cy-9,18,18);g.font='13px Literata,Georgia,serif';g.fillStyle=col.mute;g.textAlign=res.cp[0]>6?'right':'left';T(`plain grid search: ${ce.toFixed(1)} m off`,cx+(res.cp[0]>6?-14:14),cy-12)}}
+}
+function drawGcc(){
+  const sel=[[0,2],[1,3],[4,5],[6,7]];
+  $('gcc').innerHTML=sel.map(([i,j])=>`<figure><canvas></canvas><figcaption>M${i+1} vs M${j+1}</figcaption></figure>`).join('');
+  [...$('gcc').querySelectorAll('canvas')].forEach((cv,n)=>{const[i,j]=sel[n],k=pairs.findIndex(p=>p[0]===i&&p[1]===j),c=res.cc[k],[g,w,h]=setup(cv,84);
+    const tt=(dist([st.x,st.y,st.hz],mics[i])-dist([st.x,st.y,st.hz],mics[j]))/C,te=(dist(res.bp,mics[i])-dist(res.bp,mics[j]))/C,span=0.025,X=t=>(t/span+1)/2*w;
+    g.strokeStyle=col.line;g.beginPath();g.moveTo(0,h-6);g.lineTo(w,h-6);g.stroke();
+    g.strokeStyle=col.c2;g.lineWidth=2;g.beginPath();g.moveTo(X(tt),2);g.lineTo(X(tt),h);g.stroke();
+    g.strokeStyle=col.ink;g.lineWidth=1;g.beginPath();
+    for(let px=0;px<w;px++){const a=Math.round(((px/w)*2-1)*span*fs*U)+L,b=Math.round((((px+1)/w)*2-1)*span*fs*U)+L;let mx=-1;for(let q=a;q<b;q++)mx=Math.max(mx,c[q]);const y=h-6-Math.max(0,mx)*(h-12);px?g.lineTo(px,y):g.moveTo(px,y)}
+    g.stroke();g.fillStyle=col.c1;g.beginPath();g.arc(X(te),8,4.5,0,7);g.fill()});
+}
+function drawWaves(){
+  const cv=$('waves'),[g,w,h]=setup(cv,Math.max(200,Math.min(300,cv.clientWidth*0.3))),rh=h/M,n=Math.round(0.12*fs),lw=70;
+  g.font='13px Literata,Georgia,serif';g.textBaseline='middle';
+  res.X.forEach((x,m)=>{const y0=m*rh+rh/2,[a,b]=res.G[m],X=i=>lw+i/n*(w-lw);let pk=0;for(let i=0;i<n;i++)pk=Math.max(pk,Math.abs(x[i]));
+    if(res.gated){g.fillStyle=rgba(col.c1,0.16);g.fillRect(X(a),m*rh+2,X(b)-X(a),rh-4)}
+    g.fillStyle=col.ink;g.fillText('M'+(m+1),0,y0);
+    g.strokeStyle=col.ink;g.lineWidth=1;g.beginPath();const step=n/(w-lw);
+    for(let px=0;px<w-lw;px++){let lo=0,hi=0;for(let i=Math.floor(px*step);i<Math.floor((px+1)*step);i++){lo=Math.min(lo,x[i]);hi=Math.max(hi,x[i])}g.moveTo(lw+px,y0-hi/pk*rh*0.45);g.lineTo(lw+px,y0-lo/pk*rh*0.45+0.5)}
+    g.stroke();g.strokeStyle=col.c2;g.lineWidth=2;const ta=X(res.arr[m]*fs);g.beginPath();g.moveTo(ta,m*rh+2);g.lineTo(ta,m*rh+rh-2);g.stroke()});
+}
+function draw(){
+  colours();drawRoom();if(!res)return;drawGcc();drawWaves();
+  const e=Math.hypot(res.bp[0]-st.x,res.bp[1]-st.y);
+  $('err').textContent=e<0.01?(e*1000).toFixed(0)+' mm':e<1?(e*100).toFixed(1)+' cm':e.toFixed(2)+' m';
+  $('cells').textContent=res.seen.length.toLocaleString('en');
+  $('ms').textContent=Math.round(res.ms)+' ms';
+  const tonal=res.fl<0.05;
+  $('note').textContent=`Spectral flatness at the nearest mic is ${res.fl.toFixed(3)}. `+(tonal?'That is under 0.05, so the full engine would switch to first-arrival timing for this tone; the map above shows why, with repeating ridges.':'The sound is broadband, so correlation gives sharp peaks.')+' In each small plot the blue line is the true time difference and the red dot is the estimate.';
+}
+
+// ---------- controls ----------
+let tm=0;const later=()=>{clearTimeout(tm);$('err').textContent='…';tm=setTimeout(run,30)};
+const sync=()=>{$('rto').textContent=st.rt.toFixed(1)+' s';$('snro').textContent=st.snr+' dB';$('hzo').textContent=st.hz.toFixed(1)+' m';
+  $('rt').value=st.rt;$('snr').value=st.snr;$('hz').value=st.hz;$('gate').checked=st.gate;$('k-'+st.kind).checked=true;$('v-'+st.view).checked=true;
+  window.claude?.hot?.snapshot?.(()=>st)};
+document.querySelectorAll('input[name=kind]').forEach(e=>e.addEventListener('change',()=>{st.kind=e.value;sync();later()}));
+document.querySelectorAll('input[name=view]').forEach(e=>e.addEventListener('change',()=>{st.view=e.value;sync();drawRoom()}));
+[['rt',parseFloat],['snr',parseFloat],['hz',parseFloat]].forEach(([k,f])=>{$(k).addEventListener('input',()=>{st[k]=f($(k).value);sync()});$(k).addEventListener('change',later)});
+$('gate').addEventListener('change',()=>{st.gate=$('gate').checked;sync();later()});
+$('again').addEventListener('click',()=>{const r=rng(Date.now());st.x=+(0.6+r.u()*6.8).toFixed(2);st.y=+(0.6+r.u()*4.8).toFixed(2);st.seed=(st.seed*31+7)%100000;sync();later()});
+room.addEventListener('pointerdown',ev=>{if(!geo)return;const b=room.getBoundingClientRect(),x=(ev.clientX-b.left-geo.pad)/geo.sc,y=6-(ev.clientY-b.top-geo.pad)/geo.sc;
+  if(x<0.05||x>7.95||y<0.05||y>5.95)return;st.x=+x.toFixed(2);st.y=+y.toFixed(2);st.seed++;sync();later()});
+const ro=new ResizeObserver(()=>{if(res)draw();else drawRoom()});ro.observe(room);
+const mo=new MutationObserver(()=>draw());mo.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',draw);
+const start=d=>{if(d&&typeof d.x==='number')Object.assign(st,d);sync();colours();drawRoom();setTimeout(run,20)};
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
+}
+</script>
+</body>
+</html>
