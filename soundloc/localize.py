@@ -42,7 +42,7 @@ class Fix:
 class Localizer:
     def __init__(self, mics, fs: float, c: float = 343.0, bounds=None, band=(200.0, 8000.0),
                  mode: str = "3d", coarse_step: float = 0.25, fine_step: float = 0.04,
-                 beta: float = 1.0, upsample: int = 4, candidates: int = 24, gate_ms: float = 0.0,
+                 beta: float = 1.0, upsample: int = 4, candidates: int = 24, gate_ms: float = 10.0,
                  robust_drop: int | None = None, facing=None):
         self.candidates = candidates
         self.tonal_flatness = 0.05
@@ -56,8 +56,10 @@ class Localizer:
         # Trimmed SRP: ignore the K mics that agree least with a candidate point.  A mic
         # whose direct path is blocked (shelf, wall, machine) hears a reflection first
         # and would otherwise drag the solution towards a compromise.
+        # Off by default: in simulation precedence gating handled blocked mics better,
+        # and trimming lets reverberant ghosts drop their worst mics too.
         if robust_drop is None:
-            robust_drop = 2 if self.M >= 8 else (1 if self.M >= 6 else 0)
+            robust_drop = 0
         self.robust_drop = robust_drop
         self.consensus_retry = 0.75
         self.pi = np.array([p[0] for p in self.pairs])
@@ -132,18 +134,22 @@ class Localizer:
     def locate(self, x: np.ndarray, noise: np.ndarray | None = None) -> Fix:
         """x: (n, M) window starting a few ms before the event onset.
         noise: optional (k, M) background audio recorded just before the event."""
-        if self.gate_ms > 0:
+        # Precedence gating: keep only the first gate_ms after each mic's own first
+        # arrival, so late reflections cannot form "ghost" correlation peaks.  Needs a
+        # background-noise sample to find arrivals reliably.
+        x_raw = x
+        if self.gate_ms > 0 and noise is not None and len(noise) > len(x) // 4:
             idx, _ = first_arrivals(x, self.fs, noise, self.band)
             x = gate(x, idx, self.fs, post_ms=self.gate_ms)
         bank = GCCBank(x, self.fs, self.pairs, self.max_tau, self.band, self.beta, self.upsample, noise)
         bank.raw_stack = bank.stack()
         if self.mode == "direction":
             return self._locate_direction(bank)
-        flat = spectral_flatness(x, self.fs, self.band)
+        flat = spectral_flatness(x_raw, self.fs, self.band)
         if flat < self.tonal_flatness:
             # Tonal sound (beeper, smoke alarm): cross-correlation repeats every period,
             # so use first-arrival times (the onset is unambiguous) instead.
-            fix = self._locate_onsets(x, noise)
+            fix = self._locate_onsets(x_raw, noise)
             fix.method = "onset"
             fix.flatness = flat
             return fix

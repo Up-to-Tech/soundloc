@@ -44,17 +44,19 @@ about €300–370) with `"mode": "direction"`. The median error is about 2° in
 1. Press **Start**, open **Calibrate**, then press **Begin**.
 2. Clap once, close to each microphone, in any order. The mic that hears a clap first and
    loudest turns green.
-3. Optional: type each mic's height above the floor. This fixes the floor and improves accuracy.
+3. Type each mic's height above the floor (recommended). This fixes the floor and removes a
+   rare mirror ambiguity.
 4. **Solve**, check the dashed preview on the plan, then **Apply**.
 
 Mic 1 becomes the origin and mic 1 → mic 2 becomes the x axis. In simulation, positions are
-recovered to within about 1–3 cm.
+recovered to within about 1–3 cm when heights are entered. Without heights, 1 run in 5 had a
+mirror/fold error, so **enter the heights**: it takes a tape measure and 30 seconds.
 
 ## How it works
 
 1. **Detect.** A streaming onset detector tracks the background noise and fires on sounds
    that rise 12 dB above it.
-2. **Weight.** GCC-PHAT cross-correlation runs on every mic pair. It is weighted by the
+2. **Weight.** Per-mic precedence gating is applied (see 5). Then GCC-PHAT cross-correlation runs on every mic pair. It is weighted by the
    per-frequency SNR estimated from the half second before the event, so quiet mics far from
    the source do not inject noise.
 3. **Search.** The steered response power (SRP-PHAT) is searched in 3D by **exact
@@ -64,8 +66,9 @@ recovered to within about 1–3 cm.
 4. **Refine.** A continuous search gives sub-centimetre resolution. Agreement across mic pairs
    gives a confidence score and an uncertainty estimate (Cramér–Rao style).
 5. **Handle hard cases.**
-   * **Blocked mics:** if few pairs agree, the solver retries with the least consistent mics
-     trimmed, and keeps the solution more pairs agree with.
+   * **Reverberation and blocked mics:** precedence gating keeps only the first 10 ms after
+     each mic's own first arrival, the way human hearing does. Late reflections then cannot
+     form ghost peaks. Mics whose pairs disagree are reported as "blocked?" in the UI.
    * **Tonal sounds** (beepers, smoke-alarm chirps): cross-correlation repeats every period,
      so it switches to first-arrival timing.
    * **Repeating sounds:** the UI's hotspot (`localize.hotspot`) takes the densest cluster of

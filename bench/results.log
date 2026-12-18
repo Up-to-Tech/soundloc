@@ -1,0 +1,41 @@
+
+Living room 6x5x2.7 m, RT60 0.4 s, 8 mics  (42s)
+  clap   median    0.6 cm  p90    0.9 cm  <30cm  100%  missed 0  1.11s/event
+  knock  median    0.4 cm  p90    0.7 cm  <30cm  100%  missed 0  1.22s/event
+  voice  median    0.5 cm  p90    1.2 cm  <30cm  100%  missed 0  0.90s/event
+  beep   median   29.3 cm  p90   55.3 cm  <30cm   50%  missed 0  0.05s/event
+
+Open office 15x10x3 m, RT60 0.8 s, 8 mics  (52s)
+  clap   median    1.3 cm  p90    2.2 cm  <30cm  100%  missed 0  1.96s/event
+  knock  median    0.5 cm  p90    0.9 cm  <30cm  100%  missed 0  1.80s/event
+  voice  median    2.3 cm  p90   28.6 cm  <30cm   88%  missed 0  1.73s/event
+  beep   median   20.5 cm  p90   37.6 cm  <30cm   75%  missed 0  0.08s/event
+
+Hall / warehouse 25x15x6 m, RT60 1.5 s, 8 mics  (56s)
+  clap   median    0.7 cm  p90    2.1 cm  <30cm  100%  missed 0  2.33s/event
+  knock  median    0.6 cm  p90   13.3 cm  <30cm   88%  missed 0  2.22s/event
+  voice  median    0.9 cm  p90    1.5 cm  <30cm  100%  missed 0  2.04s/event
+  beep   median   31.9 cm  p90  120.5 cm  <30cm   50%  missed 0  0.14s/event
+
+Office 10x8x3 m with 2 shelving units blocking line of sight, RT60 0.6 s  (57s)
+  clap   median   33.9 cm  p90  134.5 cm  <30cm   50%  missed 0  2.09s/event
+  knock  median   60.9 cm  p90  133.4 cm  <30cm   25%  missed 0  2.10s/event
+  voice  median   81.9 cm  p90  118.4 cm  <30cm   25%  missed 0  1.87s/event
+  beep   median   72.8 cm  p90   95.1 cm  <30cm    0%  missed 0  0.05s/event
+
+Same cluttered office, 12 ceiling-height mics (2 per aisle)  (118s)
+  clap   median    0.6 cm  p90   13.9 cm  <30cm   88%  missed 0  4.21s/event
+  knock  median   32.7 cm  p90  126.2 cm  <30cm   50%  missed 0  4.96s/event
+  voice  median    1.1 cm  p90   81.3 cm  <30cm   75%  missed 0  3.94s/event
+  beep   median   38.0 cm  p90   55.1 cm  <30cm   38%  missed 0  0.09s/event
+
+Living room, budget kit: 6 mics  (26s)
+  clap   median    0.5 cm  p90    1.1 cm  <30cm  100%  missed 0  0.59s/event
+  knock  median   19.3 cm  p90   70.4 cm  <30cm   50%  missed 0  0.67s/event
+  voice  median    0.5 cm  p90   14.4 cm  <30cm   88%  missed 0  0.47s/event
+  beep   median   10.9 cm  p90   33.1 cm  <30cm   88%  missed 0  0.03s/event
+
+repeated knock, cluttered office, 12 mics: {'single_median_m': 0.006804886940182666, 'single_within_30cm': 0.9583333333333334, 'hotspot_median_m': 0.00635561514092934, 'hotspot_within_30cm': 1.0, 'hotspot_max_m': 0.01224691501686665, 'reps': 8, 'sources': 6}
+
+clap calibration (8 mics, worst mic error): {'no_heights': {'median_max_err_m': 0.01349995292198943, 'worst_m': 1.6250567992076073}, 'with_heights': {'median_max_err_m': 0.013568089772243887, 'worst_m': 0.027861898795589757}}
+compact 16-mic array direction error: {'median_deg': 2.047099198549133, 'p90_deg': 3.5168054604592993}
