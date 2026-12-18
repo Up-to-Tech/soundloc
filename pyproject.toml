@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "soundloc"
+version = "0.1.0"
+description = "Locate the origin of a sound in a room or building with a few cheap microphones"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "scipy>=1.10", "sounddevice>=0.4", "soundfile>=0.12"]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.scripts]
+soundloc = "soundloc.cli:main"
+
+[tool.setuptools]
+packages = ["soundloc"]
+
+[tool.setuptools.package-data]
+soundloc = ["web/*.html"]

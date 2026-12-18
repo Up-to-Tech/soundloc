@@ -1,0 +1,7 @@
+scratch/
+__pycache__/
+*.egg-info/
+events.csv
+soundloc.json
+*.wav
+.pytest_cache/
