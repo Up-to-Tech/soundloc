@@ -31,6 +31,78 @@ where 8 mics fail (see `bench/results.json`).
 To get a direction only (a DIY acoustic camera), use a miniDSP UMA-16 v2 (16 MEMS mics,
 about €300–370) with `"mode": "direction"`. The median error is about 2° in simulation.
 
+## Three ways to use it
+
+| | Fixed kit (above) | Finder: one hand-held device | Phone only |
+|---|---|---|---|
+| What you get | x, y, z of every sound, logged around the clock | Arrow to the sound in 3D, plus distance within about 1 m | Arrow to the sound in 3D, then a level guide |
+| Hardware | Interface, 8 mics, cables, laptop | UMA-16 array, Raspberry Pi 5, battery, orientation sensor | A phone whose browser gives stereo |
+| Cost | about €550 | about €475 | €0 |
+| Simulated accuracy | 0.4–2.3 cm in open rooms | 0.1–1.6° direction; distance ±1 cm to 0.6 m | 2–3° median after 3–6 sounds |
+
+## Finder: one hand-held device (about €475)
+
+A 16-mic array in your hand. Point it at the area, make the sound happen, and the screen
+says "turn right 20°, up 10°", then "straight ahead, 45 cm". You walk to the sound.
+
+| Part | Approx. price |
+|---|---|
+| miniDSP UMA-16 v2, 16 MEMS mics on one USB board | €300–370 |
+| Raspberry Pi 5, 4 GB | €65 |
+| Battery that supplies 5 V at 5 A (for example a Pi 5 UPS board with 18650 cells) | €35 |
+| BNO085 orientation sensor breakout (optional, keeps the arrow on target as you turn) | €25 |
+| 3D-printed handle and short USB cable | €10 |
+
+Your phone is the screen: it joins the Pi's Wi-Fi and opens the Finder page.
+
+```
+# on the Pi (Raspberry Pi OS 64-bit)
+sudo apt install -y libportaudio2 python3-venv
+python3 -m venv ~/sl && . ~/sl/bin/activate
+pip install -e ".[finder]"                       # the orientation sensor needs I2C enabled in raspi-config
+sudo nmcli device wifi hotspot ifname wlan0 ssid SoundLoc password "choose-a-password"
+soundloc finder --host 0.0.0.0 --no-browser      # then open http://10.42.0.1:8765/ on the phone
+soundloc finder --demo                           # on a laptop: simulated rattle, no hardware
+```
+
+How it works: the far-field direction search runs in 0.07 s per sound. Within about 1 m the
+wavefront across the 13 cm array is curved enough to give the distance too. The engine searches
+along the direction for the range where all 120 mic pairs agree. It reports a distance only
+when that peak is sharp, and otherwise shows "more than 1 m". With the orientation sensor,
+each sound is stored in world coordinates, so the arrow stays on target between sounds as you
+turn.
+
+| Distance to the sound | Direction error (median) | Distance reported | Distance error |
+|---|---|---|---|
+| 0.3 m | 0.1° | always | 0.4 cm |
+| 0.6 m | 0.1° | always | 0.9 cm |
+| 1 m | 0.3° | half the time | 2.5 cm |
+| 2–3 m | 1.3–1.6° | no | – |
+
+Check before use: the channel order and the 42 mm pitch in `soundloc/finder.py` must match
+the board. A knock 50 cm straight ahead must show as straight ahead. A flat array cannot tell
+front from back, and the Finder assumes the sound is in front. If the dot jumps as you turn,
+the sound is behind you.
+
+## Phone only (free): https://up-to-tech.github.io/soundloc/finder/
+
+A phone has a mic at the top and one at the bottom, about 15 cm apart, on one clock. Each
+sound gives a time difference between them, so a cone of directions around the phone's long
+axis. The motion sensors say where that axis pointed. Hold the phone upright, sideways and
+flat for successive sounds, and the cones cross at the source (`soundloc/phone.py` is the
+reference the web app follows). Snapping your fingers above, then below, the phone measures
+the mic spacing and channel order once.
+
+* Simulated: 2–3° median error after 3 or 6 sounds, at 1–4 m, in a living room and an office.
+  The simulation treats the phone as two ideal mics. A real phone body and the browser's audio
+  processing will add error, and it has not been tried on phones yet.
+* It needs the browser to deliver both mics as stereo. Many Android phones in Chrome do;
+  iPhones in Safari give one channel, so they get the level guide only.
+* Close to the source, loudness takes over. Within about 1 m the level rises fast, and the
+  phone vibrates at each new loudest spot. Further away, echoes make loudness useless:
+  holding the phone against your chest gave a 30–90° median error at 1–8 m in simulation,
+  which is why the app uses the two mics instead.
+
 ## Placement rules
 
 * **Surround the area.** Precision is best inside the convex hull of the mics, so put mics on
@@ -83,6 +155,7 @@ soundloc devices                      # list audio inputs
 soundloc record take.wav --seconds 30 # record all channels for offline analysis
 soundloc locate take.wav              # JSON line per detected event
 soundloc bench                        # accuracy benchmark in simulated rooms
+soundloc finder [--demo] [--host H]  # hand-held Finder UI (16-mic array)
 ```
 
 The configuration is in `soundloc.json` (created on first save). It holds the device,

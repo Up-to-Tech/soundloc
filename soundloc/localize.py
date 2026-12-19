@@ -5,6 +5,9 @@ Two geometries are supported:
 * ``mode="3d"``  – distributed microphones around/inside the space; returns x, y, z.
 * ``mode="direction"`` – a compact array (e.g. miniDSP UMA-16); returns azimuth /
   elevation (far field).  Useful as a DIY acoustic camera.
+* ``mode="finder"`` – the same compact array held in the hand: direction first, then
+  the distance along that direction from the curvature of the wavefront, which a
+  13 cm array can measure out to about 1.5 m.  Coordinates are in the device frame.
 """
 from __future__ import annotations
 
@@ -30,6 +33,8 @@ class Fix:
     flatness: float | None = None
     azimuth_deg: float | None = None
     elevation_deg: float | None = None
+    range_m: float | None = None       # finder mode: distance, when it can be measured
+    range_err_m: float | None = None
 
     def to_dict(self):
         d = asdict(self)
@@ -75,6 +80,9 @@ class Localizer:
             lo[2] = max(lo[2], 0.0)
             bounds = [lo.tolist(), hi.tolist()]
         self.bounds = np.asarray(bounds, dtype=float)
+        self.max_range = 3.0
+        if mode == "finder" and facing is None:
+            facing = [0.0, 1.0, 0.0]          # device frame: x right, y forward, z up
         if mode == "3d":
             self.coarse_grid = self._box_grid(self.bounds[0], self.bounds[1], coarse_step)
         else:
@@ -96,21 +104,23 @@ class Localizer:
         """Recommended analysis window after the onset (direct path to every mic + margin)."""
         return float(self.max_tau.max()) + 0.025
 
-    def tdoa(self, pts: np.ndarray) -> np.ndarray:
+    def tdoa(self, pts: np.ndarray, near: bool | None = None) -> np.ndarray:
         """Predicted tau_ij for points (N,3) -> (N,P)."""
-        if self.mode == "3d":
+        if near is None:
+            near = self.mode == "3d"
+        if near:
             d = np.linalg.norm(pts[:, None, :] - self.mics[None, :, :], axis=2)
             return (d[:, self.pi] - d[:, self.pj]) / self.c
         # far field: pts are unit direction vectors toward the source
         proj = pts @ self.mics.T
         return -(proj[:, self.pi] - proj[:, self.pj]) / self.c
 
-    def srp(self, pts, bank, curves=None, chunk=20000):
+    def srp(self, pts, bank, curves=None, chunk=20000, near=None):
         if curves is None:
             curves = bank.raw_stack if hasattr(bank, "raw_stack") else bank.stack()
         out = np.empty(len(pts))
         for s in range(0, len(pts), chunk):
-            v = bank.lookup(self.tdoa(pts[s:s + chunk]), curves)
+            v = bank.lookup(self.tdoa(pts[s:s + chunk], near), curves)
             out[s:s + chunk] = self._combine(v)
         return out
 
@@ -145,6 +155,8 @@ class Localizer:
         bank.raw_stack = bank.stack()
         if self.mode == "direction":
             return self._locate_direction(bank)
+        if self.mode == "finder":
+            return self._locate_finder(bank)
         flat = spectral_flatness(x_raw, self.fs, self.band)
         if flat < self.tonal_flatness:
             # Tonal sound (beeper, smoke alarm): cross-correlation repeats every period,
@@ -346,6 +358,45 @@ class Localizer:
         return Fix(position=u.tolist(), error_m=err, confidence=float(inl.mean()), srp=float(-res.fun),
                    pairs_used=int(inl.sum()), pairs_total=len(self.pairs),
                    azimuth_deg=float(np.rad2deg(res.x[0])), elevation_deg=float(np.rad2deg(res.x[1])))
+
+
+    def _locate_finder(self, bank) -> Fix:
+        """Direction, then distance along it.  Near the array the wavefront is curved, so
+        SRP over points on the ray peaks at the true range; far away it flattens out."""
+        fix = self._locate_direction(bank)
+        fix.method = "finder"
+        u = np.asarray(fix.position)
+        r = np.geomspace(0.08, self.max_range, 240)
+        vals = self.srp(u[None] * r[:, None], bank, near=True)
+        k = int(np.argmax(vals))
+        res = minimize(lambda p: -self.srp(p[None], bank, near=True)[0], u * r[k], method="Nelder-Mead",
+                       options=dict(xatol=1e-4, fatol=1e-7, maxfev=600))
+        p = res.x
+        rng = float(np.linalg.norm(p))
+        # How sharply the score falls off along the ray tells how well range is known.
+        # Beyond ~2 m the far end of the ray scores almost as high as the peak.
+        far = float(vals[-1])
+        contrast = (float(-res.fun) - far) / max(abs(float(-res.fun)), 1e-9)
+        # Thresholds from simulation (bench.run_finder): contrast > 0.003 happens within
+        # about 1 m, where the range error is a few cm; below it the range is unreliable.
+        # Pair agreement judged with the near-field model: close to the array the
+        # far-field check used for the direction under-counts agreeing pairs.
+        tau_pred = self.tdoa(p[None], near=True)[0]
+        meas = np.array([bank.peak_near(k, tau_pred[k], 0.1e-3)[0] for k in range(len(self.pairs))])
+        conf_near = float(np.mean(np.abs(tau_pred - meas) < 20e-6))
+        if rng < self.max_range * 0.9 and contrast > 0.003 and max(fix.confidence, conf_near) >= 0.85:
+            fix.confidence = max(fix.confidence, conf_near)
+            fix.range_m = rng
+            fix.range_err_m = float(0.0002 / contrast + 0.003)
+            fix.position = p.tolist()
+        return fix
+
+
+def guidance(p) -> dict:
+    """Device-frame vector (x right, y forward, z up) -> how to turn the device."""
+    x, y, z = (float(v) for v in p)
+    return dict(right_deg=float(np.degrees(np.arctan2(x, y))),
+                up_deg=float(np.degrees(np.arctan2(z, np.hypot(x, y)))))
 
 
 def _top_k_separated(pts, vals, k, min_dist):

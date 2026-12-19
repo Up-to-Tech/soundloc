@@ -60,6 +60,12 @@ def main(argv=None):
     d = sub.add_parser("demo", help="web UI with the simulated room already running")
     d.add_argument("--port", type=int, default=8765)
     d.add_argument("--no-browser", action="store_true")
+    f = sub.add_parser("finder", help="hand-held Finder: 16-mic array guides you to the sound")
+    f.add_argument("--demo", action="store_true", help="simulated rattle, no hardware")
+    f.add_argument("--host", default="127.0.0.1",
+                   help="0.0.0.0 to reach it from a phone on the device's Wi-Fi")
+    f.add_argument("--port", type=int, default=8765)
+    f.add_argument("--no-browser", action="store_true")
     l_ = sub.add_parser("locate", help="locate every event in a multichannel WAV file")
     l_.add_argument("wav")
     sub.add_parser("devices", help="list audio input devices")
@@ -74,6 +80,11 @@ def main(argv=None):
     if a.cmd in ("serve", "demo"):
         from .server import serve
         serve(a.config, a.port, not a.no_browser, autostart="demo" if a.cmd == "demo" else None)
+    elif a.cmd == "finder":
+        from .server import serve
+        cfg = a.config if a.config != "soundloc.json" else "finder.json"
+        serve(cfg, a.port, not a.no_browser, autostart="demo" if a.demo else "live", host=a.host,
+              finder=True)
     elif a.cmd == "locate":
         _locate_file(a)
     elif a.cmd == "devices":

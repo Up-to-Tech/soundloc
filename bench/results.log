@@ -39,3 +39,25 @@ repeated knock, cluttered office, 12 mics: {'single_median_m': 0.006804886940182
 
 clap calibration (8 mics, worst mic error): {'no_heights': {'median_max_err_m': 0.01349995292198943, 'worst_m': 1.6250567992076073}, 'with_heights': {'median_max_err_m': 0.013568089772243887, 'worst_m': 0.027861898795589757}}
 compact 16-mic array direction error: {'median_deg': 2.047099198549133, 'p90_deg': 3.5168054604592993}
+
+hand-held Finder (16 mics), by distance:
+  0.3m  direction 0.1 deg (p90 0.1)  distance given 100%  error 0.4 cm  0.07s/event
+  0.6m  direction 0.1 deg (p90 0.3)  distance given 100%  error 0.9 cm  0.07s/event
+  1m    direction 0.3 deg (p90 0.6)  distance given 50%  error 2.5 cm  0.07s/event
+  1.5m  direction 0.8 deg (p90 1.8)  distance given 8%  error 31.8 cm  0.07s/event
+  2m    direction 1.3 deg (p90 2.8)  distance given 0%  error -  0.07s/event
+  3m    direction 1.6 deg (p90 2.2)  distance given 0%  error -  0.07s/event
+
+phone only (2 mics + motion sensors):
+  living room, 3 sounds, 1 m       median 2.1 deg  p90 4.6 deg  ambiguous 0%
+  living room, 3 sounds, 2 m       median 2.4 deg  p90 5.6 deg  ambiguous 5%
+  living room, 3 sounds, 4 m       median 2.7 deg  p90 8.1 deg  ambiguous 10%
+  living room, 6 sounds, 1 m       median 2.0 deg  p90 4.5 deg  ambiguous 0%
+  living room, 6 sounds, 2 m       median 2.1 deg  p90 4.5 deg  ambiguous 0%
+  living room, 6 sounds, 4 m       median 3.0 deg  p90 4.9 deg  ambiguous 5%
+  office, 3 sounds, 1 m            median 3.2 deg  p90 5.9 deg  ambiguous 0%
+  office, 3 sounds, 2 m            median 2.7 deg  p90 4.2 deg  ambiguous 0%
+  office, 3 sounds, 4 m            median 2.3 deg  p90 4.5 deg  ambiguous 5%
+  office, 6 sounds, 1 m            median 2.3 deg  p90 4.6 deg  ambiguous 0%
+  office, 6 sounds, 2 m            median 2.3 deg  p90 4.2 deg  ambiguous 0%
+  office, 6 sounds, 4 m            median 2.6 deg  p90 4.7 deg  ambiguous 0%

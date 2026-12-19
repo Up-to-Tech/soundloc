@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SoundLoc engine</title>
-<meta name="claude:search" content="An interactive explainer of a sound-source localisation engine. Click a floor plan to place a sound, change reverberation and noise, and watch cross-correlation and a branch-and-bound search find it among eight microphones. Below are the pipeline, simulated benchmark results and a build-versus-buy price comparison with acoustic cameras. Also called acoustic localisation, SRP-PHAT, TDOA or a DIY acoustic camera.">
+<meta name="claude:search" content="An interactive explainer of a sound-source localisation engine. Click a floor plan to place a sound, change reverberation and noise, and watch cross-correlation and a branch-and-bound search find it among eight microphones. Below are the pipeline, simulated benchmark results and a build-versus-buy price comparison with acoustic cameras. It also presents a hand-held 16-mic Finder and a phone-only finder that guide a person to the sound. Also called acoustic localisation, SRP-PHAT, TDOA or a DIY acoustic camera.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&display=swap" rel="stylesheet">
 <style>
@@ -165,7 +165,28 @@ code{font-size:14px;overflow-wrap:anywhere}
 </div>
 </section>
 
-<section class="band alt" id="market">
+<section class="band alt" id="carry">
+<div class="wrap">
+<h2>Carry it: one hand-held device, or just your phone</h2>
+<p>Both versions guide a person to the sound in 3D. They show an arrow that says which way to turn and how far up or down, and the person walks to it.</p>
+<div class="two">
+<div>
+<h3>Finder, about €475</h3>
+<p>A 16-mic array on a Raspberry Pi, with an orientation sensor so the arrow stays on target between sounds. Your phone is its screen over Wi-Fi.</p>
+<div class="bench" id="finderbars"></div>
+</div>
+<div>
+<h3>Phone only, free</h3>
+<p>The phone's top and bottom mics, 15 cm apart, give a cone of directions for each sound. Its motion sensors turn the cones from three poses into one direction. Loudness then guides the last metre.</p>
+<div class="bench" id="phonebars"></div>
+<p class="src">Simulated: two ideal mics, not yet tried on real phones. It needs a browser that delivers stereo, which many Android phones in Chrome do and iPhones in Safari do not.</p>
+<p><a href="finder/">Open the phone finder</a></p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="market">
 <div class="wrap">
 <h2>Build: acoustic cameras cost 5 to 40 times more and give only a direction</h2>
 <p>Acoustic cameras show a sound map over a video image from where you hold them. None gives a logged 3D position across a whole room around the clock, and that is what this need calls for. Buy one only for ultrasonic leak or partial-discharge inspection.</p>
@@ -237,6 +258,10 @@ const mkt=[
 $('mkt').innerHTML=mkt.map(([n,d,p,us])=>`<div class="m${us?' us':''}"><div>${n}<small>${d}</small></div><i><b style="width:${p/230}%"></b></i><em>€${p.toLocaleString('en')}</em></div>`).join('');
 
 const kit=[['Behringer UMC1820, 8 inputs on one shared clock','€230'],['8 × Behringer ECM8000 omni measurement mics','€200'],['8 × XLR cables, 5–15 m','€80'],['Total','about €550'],['Option: Behringer ADA8200 for 16 inputs in cluttered spaces','€200'],['Option: miniDSP UMA-16 v2 for direction mode','€300–370']];
+const fb=[['0.3 m','direction 0.1°, distance always, ±0.4 cm',100],['0.6 m','direction 0.1°, distance always, ±0.9 cm',100],['1 m','direction 0.3°, distance half the time, ±2.5 cm',50],['2–3 m','direction 1.3–1.6°, no distance',0]];
+$('finderbars').innerHTML=fb.map(([d,t,p])=>`<div class="bar">${d} · ${t}<i><b style="width:${Math.max(p,2)}%"></b></i></div>`).join('');
+const pb=[['Living room, 1–4 m, 3 sounds','2.1–2.7° median',2.7],['Living room, 1–4 m, 6 sounds','2.0–3.0° median',3.0],['Office, 1–4 m, 3 sounds','2.3–3.2° median',3.2],['Office, 1–4 m, 6 sounds','2.3–2.6° median',2.6]];
+$('phonebars').innerHTML=pb.map(([d,t,v])=>`<div class="bar">${d} · ${t}<i><b style="width:${v/10*100}%"></b></i></div>`).join('');
 $('kit').innerHTML=kit.map(([a,b])=>`<tr><td>${a}</td><td>${b}</td></tr>`).join('');
 
 // ---------- maths ----------

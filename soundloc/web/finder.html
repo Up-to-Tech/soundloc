@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>SoundLoc Finder</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0f14;--ink:#eef2f6;--mute:#8d98a6;--line:#263040;--hot:#ff4d5a;--cool:#59b6ff}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column;
+  padding:max(12px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+header{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+h1{font-size:22px;margin:0;flex:1}
+#st{font-size:14px;color:var(--mute)}
+button{font:inherit;min-height:44px;padding:8px 16px;border-radius:8px;border:1px solid var(--line);background:#141b24;color:var(--ink);cursor:pointer}
+button.go{background:var(--hot);border-color:var(--hot);color:#fff}
+button:focus-visible{outline:3px solid var(--cool);outline-offset:2px}
+main{flex:1;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:12px;max-width:640px;width:100%;margin:8px auto 0}
+#say{font-size:clamp(26px,7vw,40px);line-height:1.1;font-weight:650;text-align:center;margin:6px 0 0}
+#sub{font-size:15px;color:var(--mute);text-align:center;margin:4px 0 0}
+.sight{position:relative;display:grid;place-items:center}
+canvas{width:100%;height:100%;max-height:62vh;aspect-ratio:1;display:block}
+.figs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center}
+.figs b{display:block;font-size:26px;font-variant-numeric:tabular-nums}
+.figs span{font-size:13px;color:var(--mute)}
+#warn{font-size:13px;color:var(--mute);text-align:center;margin:0}
+</style>
+</head>
+<body>
+<header><h1>Finder</h1><span id="st">connecting…</span><button id="demo" type="button">Demo</button><button id="go" class="go" type="button">Start</button></header>
+<main>
+<div><p id="say">Make the sound happen</p><p id="sub">Hold the Finder in front of you, facing the area.</p></div>
+<div class="sight"><canvas id="cv" aria-label="View ahead of the Finder: the red dot is where the sound came from"></canvas></div>
+<div>
+<div class="figs"><div><b id="dist">–</b><span>distance</span></div><div><b id="agree">–</b><span>sounds agreeing</span></div><div><b id="lvl">–</b><span>level</span></div></div>
+<p id="warn">The array cannot tell front from back. If the dot jumps as you turn, the sound is behind you.</p>
+</div>
+</main>
+<script>
+{
+const $=id=>document.getElementById(id), cv=$('cv');
+let running=false, qNow=null, fixes=[], src=null, imu=false;
+const post=(u,b={})=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(r=>r.json());
+const rot=(q,v)=>{const[w,x,y,z]=q,u=[x,y,z],cr=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  const t=cr(u,v).map((c,i)=>c+w*v[i]),t2=cr(u,t);return v.map((c,i)=>c+2*t2[i])};
+const inv=q=>[q[0],-q[1],-q[2],-q[3]];
+const norm=v=>{const n=Math.hypot(...v)||1;return v.map(c=>c/n)};
+const ang=(a,b)=>Math.acos(Math.max(-1,Math.min(1,norm(a).reduce((s,c,i)=>s+c*norm(b)[i],0))))*180/Math.PI;
+// a fix in the current device frame: rotate by the pose at the time of the sound, back by the pose now
+const now=f=>f.q&&qNow?rot(inv(qNow),rot(f.q,f.position)):f.position;
+const angles=p=>({r:Math.atan2(p[0],p[1])*180/Math.PI,u:Math.atan2(p[2],Math.hypot(p[0],p[1]))*180/Math.PI});
+
+function target(){
+  // the newest fix plus the recent ones that agree with it within 6 degrees
+  const recent=fixes.filter(f=>Date.now()/1000-f.rt<20);if(!recent.length)return null;
+  const last=recent[recent.length-1],P=now(last),agree=recent.filter(f=>ang(now(f),P)<6);
+  const dir=norm(agree.reduce((s,f)=>s.map((c,i)=>c+norm(now(f))[i]),[0,0,0]));
+  const rs=agree.map(f=>f.range_m).filter(r=>r!=null).sort((a,b)=>a-b);
+  return{dir,n:agree.length,range:rs.length?rs[rs.length>>1]:null,last};
+}
+function draw(){
+  const w=cv.clientWidth,h=cv.clientHeight,d=devicePixelRatio||1;cv.width=w*d;cv.height=h*d;const g=cv.getContext('2d');g.setTransform(d,0,0,d,0,0);
+  const cx=w/2,cy=h/2,R=Math.min(w,h)/2-18,P=(r,u)=>[cx+r/90*R,cy-u/90*R];
+  g.strokeStyle='#263040';g.lineWidth=1;g.fillStyle='#8d98a6';g.font='13px system-ui';g.textAlign='center';
+  for(const a of[15,45,90]){g.beginPath();g.arc(cx,cy,a/90*R,0,7);g.stroke();g.fillText(a+'°',cx-a/90*R*0.71-14,cy-a/90*R*0.71-4)}
+  g.beginPath();g.moveTo(cx-R,cy);g.lineTo(cx+R,cy);g.moveTo(cx,cy-R);g.lineTo(cx,cy+R);g.stroke();
+  g.fillText('left',cx-R+18,cy-6);g.fillText('right',cx+R-22,cy-6);g.fillText('up',cx+14,cy-R+14);g.fillText('down',cx+20,cy+R-4);
+  const T=target();
+  fixes.slice(-12).forEach(f=>{const a=angles(now(f)),[x,y]=P(a.r,a.u);g.fillStyle='rgba(255,77,90,.35)';g.beginPath();g.arc(x,y,4,0,7);g.fill()});
+  if(T&&T.last.truth&&!T.last.q){const a=angles(T.last.truth),[x,y]=P(a.r,a.u);g.strokeStyle='#59b6ff';g.lineWidth=2;g.beginPath();g.arc(x,y,13,0,7);g.stroke();g.fillStyle='#59b6ff';g.fillText('demo truth',x,y+28)}
+  if(T){const a=angles(T.dir),[x,y]=P(a.r,a.u),on=Math.hypot(a.r,a.u)<4;
+    g.strokeStyle='#ff4d5a';g.lineWidth=3;g.beginPath();g.moveTo(cx,cy);g.lineTo(x,y);g.stroke();
+    g.fillStyle='#ff4d5a';g.beginPath();g.arc(x,y,on?14:10,0,7);g.fill();
+    const lr=Math.abs(a.r)<4?'':`${a.r>0?'right':'left'} ${Math.abs(a.r).toFixed(0)}°`,ud=Math.abs(a.u)<4?'':`${a.u>0?'up':'down'} ${Math.abs(a.u).toFixed(0)}°`;
+    $('say').textContent=on?(T.range!=null?`Straight ahead, ${T.range<1?(T.range*100).toFixed(0)+' cm':T.range.toFixed(2)+' m'}`:'Straight ahead: walk towards it'):'Turn '+[lr,ud].filter(Boolean).join(', ');
+    $('sub').textContent=T.range!=null?'Close enough to measure the distance. Follow the dot until it is at the centre.':'Walk along the arrow. Within about 1 m the distance appears.'+(imu?'':' No orientation sensor: hold still until the next sound.');
+    $('dist').textContent=T.range!=null?(T.range<1?(T.range*100).toFixed(0)+' cm':T.range.toFixed(2)+' m'):'> 1 m';
+    $('agree').textContent=T.n;}
+}
+const ro=new ResizeObserver(draw);ro.observe(cv);
+function status(){$('st').textContent=running?(src==='demo'?'demo running':'listening')+(imu?' · orientation on':''):'stopped';$('go').textContent=running?'Stop':'Start'}
+$('go').addEventListener('click',async()=>{const r=running?await post('/api/stop'):await post('/api/start',{source:'live'});if(r.ok===false)$('sub').textContent=r.error});
+$('demo').addEventListener('click',async()=>{fixes=[];await post('/api/start',{source:'demo'})});
+fetch('/api/state').then(r=>r.json()).then(s=>{running=s.running;src=s.source;fixes=(s.fixes||[]).filter(f=>f.method==='finder').map(f=>({...f,rt:Date.now()/1000}));status();draw()});
+const es=new EventSource('/api/stream');
+es.onmessage=e=>{const m=JSON.parse(e.data);
+  if(m.type==='status'){running=m.running;src=m.source;status()}
+  else if(m.type==='pose'){qNow=m.q;if(!imu){imu=true;status()}draw()}
+  else if(m.type==='fix'){m.rt=Date.now()/1000;fixes.push(m);fixes=fixes.slice(-60);draw()}
+  else if(m.type==='level'){$('lvl').textContent=Math.max(...m.db).toFixed(0)+' dB'}
+  else if(m.type==='warn'){$('sub').textContent=m.msg}};
+es.onerror=()=>{$('st').textContent='reconnecting…'};
+}
+</script>
+</body>
+</html>

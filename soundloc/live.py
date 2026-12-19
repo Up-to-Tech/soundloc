@@ -16,7 +16,7 @@ import numpy as np
 from . import config as cfgmod
 from .calibrate import arrival_times, solve_geometry
 from .dsp import OnsetDetector, speed_of_sound
-from .localize import Localizer
+from .localize import Localizer, guidance
 from .sim import rir, source_signal
 
 BLOCK = 1024
@@ -28,7 +28,13 @@ class LiveSource:
         import sounddevice as sd
         self.ch = list(cfg["channels"])
         self.q: queue.Queue = queue.Queue(maxsize=200)
-        self.stream = sd.InputStream(device=cfg["device"], channels=max(self.ch) + 1,
+        device = cfg["device"]
+        if device is None:   # default input too small (laptop mic): take the first that fits
+            need = max(self.ch) + 1
+            if sd.query_devices(kind="input")["max_input_channels"] < need:
+                device = next((i for i, d in enumerate(sd.query_devices())
+                               if d["max_input_channels"] >= need), None)
+        self.stream = sd.InputStream(device=device, channels=max(self.ch) + 1,
                                      samplerate=cfg["samplerate"], blocksize=BLOCK, dtype="float32",
                                      callback=self._cb)
         self.overflows = 0
@@ -58,9 +64,16 @@ class DemoSource:
     def __init__(self, cfg, calibrating=lambda: False):
         self.fs = cfg["samplerate"]
         self.room = np.asarray(cfgmod.DEMO_ROOM)
-        self.mics = np.asarray(cfgmod.DEMO_MICS)
-        self.M = len(self.mics)
         self.rng = np.random.default_rng()
+        self.finder = cfg.get("mode") == "finder"
+        if self.finder:   # hand-held array 0.8 m from a wall, facing into the room
+            self.origin = np.array([4.0, 0.8, 1.3])
+            self.mics = self.origin + np.asarray(cfg["mics"], float)
+            self.target, self.left = None, 0
+        else:
+            self.origin = np.zeros(3)
+            self.mics = np.asarray(cfgmod.DEMO_MICS)
+        self.M = len(self.mics)
         self.calibrating = calibrating
         self.n = 0
         self.pending = np.zeros((0, self.M))
@@ -82,6 +95,18 @@ class DemoSource:
             off = self.rng.normal(0, 1, 3)
             src = self.mics[m] + off / np.linalg.norm(off) * self.rng.uniform(0.04, 0.1)
             kind = "clap"
+        elif self.finder:   # one rattle that repeats, then moves somewhere else
+            if self.left <= 0:
+                for _ in range(100):
+                    u = self.rng.normal(size=3)
+                    u[1] = abs(u[1]) + 0.6
+                    t = self.origin + u / np.linalg.norm(u) * self.rng.uniform(0.3, 3.0)
+                    if np.all(t > 0.2) and np.all(t < self.room - 0.2):
+                        break
+                self.target, self.left = t, 8
+            self.left -= 1
+            src = self.target
+            kind = self.rng.choice(["knock", "clap", "squeak"])
         else:
             src = self.rng.uniform([0.5, 0.5, 0.2], self.room - [0.5, 0.5, 0.3])
             kind = self.rng.choice(["clap", "knock", "voice", "beep"], p=[0.35, 0.3, 0.2, 0.15])
@@ -94,7 +119,7 @@ class DemoSource:
             v = np.convolve(s, h)
             y[: len(v), i] = v
         y *= 4.0
-        self.truth.append((self.n + len(self.pending), src.tolist(), str(kind)))
+        self.truth.append((self.n + len(self.pending), (src - self.origin).tolist(), str(kind)))
         self.truth = self.truth[-20:]
         if len(self.pending) < L:
             self.pending = np.vstack([self.pending, np.zeros((L - len(self.pending), self.M))])
@@ -108,7 +133,8 @@ class DemoSource:
             time.sleep(dt)
         if self.n >= self.next_event:
             self._event()
-            gap = 1.2 if self.calibrating() else self.rng.uniform(1.5, 3.0)
+            gap = 1.2 if self.calibrating() else self.rng.uniform(0.8, 1.5) if self.finder \
+                else self.rng.uniform(1.5, 3.0)
             self.next_event = self.n + int(gap * self.fs)
         out = self.rng.standard_normal((BLOCK, self.M)) * 5e-4
         k = min(BLOCK, len(self.pending))
@@ -133,12 +159,14 @@ class Engine:
         self.fixes: list[dict] = []
         self._threads: list[threading.Thread] = []
         self.loc = None
+        self.imu = None
 
     # ---------------- setup
     def _build_localizer(self):
         c = speed_of_sound(self.cfg["temperature_c"])
         self.loc = Localizer(self.cfg["mics"], self.cfg["samplerate"], c, bounds=self.cfg["bounds"],
-                             band=tuple(self.cfg["band"]), mode=self.cfg.get("mode", "3d"))
+                             band=tuple(self.cfg["band"]), mode=self.cfg.get("mode", "3d"),
+                             facing=self.cfg.get("facing"))
 
     def start(self, kind="demo"):
         if self.running:
@@ -164,6 +192,11 @@ class Engine:
         self.source.start()
         self._threads = [threading.Thread(target=self._capture, daemon=True),
                          threading.Thread(target=self._worker, daemon=True)]
+        if self.cfg.get("mode") == "finder" and kind != "demo" and self.cfg.get("imu", "auto") != "off":
+            from .finder import Imu
+            self.imu = self.imu or Imu.open()
+            if self.imu:
+                self._threads.append(threading.Thread(target=self._pose, daemon=True))
         for t in self._threads:
             t.start()
         self.emit({"type": "status", "running": True, "source": kind})
@@ -223,6 +256,13 @@ class Engine:
                 self.emit({"type": "level", "db": [round(float(20 * np.log10(v + 1e-9)), 1) for v in pk],
                            "floor_db": round(float(self.det.floor_db or -120), 1)})
 
+    def _pose(self):
+        while self.running:
+            q = self.imu.read()
+            if q:
+                self.emit({"type": "pose", "q": [round(v, 5) for v in q]})
+            time.sleep(1 / 15)
+
     # ---------------- worker thread
     def _worker(self):
         fs = self.cfg["samplerate"]
@@ -236,15 +276,29 @@ class Engine:
                 continue
             try:
                 fix = self.loc.locate(x, noise)
+                if self.cfg.get("mode") == "finder" and fix.confidence < 0.5:
+                    continue   # echo tail or a sound the pairs disagree on: do not move the arrow
                 d = fix.to_dict()
                 d.update(type="fix", t=round(ts, 3), sample=int(o), proc_s=round(time.time() - ts, 2),
                          level_db=round(float(20 * np.log10(np.abs(x).max() + 1e-9)), 1))
+                finder = self.cfg.get("mode") == "finder"
+                if finder:
+                    d.update({k: round(v, 1) for k, v in guidance(d["position"]).items()})
+                    if self.imu:
+                        d["q"] = self.imu.read()
                 if isinstance(self.source, DemoSource):
                     tr = [tt for tt in self.source.truth if abs(tt[0] - o) < 0.08 * fs]
                     if tr:
-                        d["truth"] = [round(v, 3) for v in tr[-1][1]]
+                        t = np.array(tr[-1][1])
+                        d["truth"] = [round(v, 3) for v in t]
                         d["kind"] = tr[-1][2]
-                        d["truth_err_m"] = round(float(np.linalg.norm(np.array(d["position"]) - tr[-1][1])), 3)
+                        if finder:
+                            p = np.array(d["position"])
+                            cosang = np.dot(p, t) / (np.linalg.norm(p) * np.linalg.norm(t))
+                            d["truth_err_deg"] = round(float(np.degrees(np.arccos(np.clip(cosang, -1, 1)))), 2)
+                            d["truth_range_m"] = round(float(np.linalg.norm(t)), 3)
+                        else:
+                            d["truth_err_m"] = round(float(np.linalg.norm(np.array(d["position"]) - t)), 3)
                 self.fixes.append(d)
                 self.fixes = self.fixes[-500:]
                 self._log(d)

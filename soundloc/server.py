@@ -86,8 +86,10 @@ def make_handler(engine: Engine, hub: Hub):
             return json.loads(self.rfile.read(n) or b"{}")
 
         def do_GET(self):
-            if self.path in ("/", "/index.html"):
-                b = (WEB / "index.html").read_bytes()
+            if self.path in ("/", "/index.html", "/finder"):
+                page = "finder.html" if self.path == "/finder" or engine.cfg.get("mode") == "finder" \
+                    else "index.html"
+                b = (WEB / page).read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(b)))
@@ -164,15 +166,22 @@ def make_handler(engine: Engine, hub: Hub):
     return H
 
 
-def serve(cfg_path="soundloc.json", port=8765, open_browser=True, autostart=None):
+def serve(cfg_path="soundloc.json", port=8765, open_browser=True, autostart=None, host="127.0.0.1",
+          finder=False):
     cfg = cfgmod.load(cfg_path)
+    if finder:
+        from .finder import finder_config
+        cfg = finder_config(cfg)
     hub = Hub()
     engine = Engine(cfg, hub.emit, cfg_path=cfg_path)
     if autostart:
-        engine.start(autostart)
-    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(engine, hub))
+        try:
+            engine.start(autostart)
+        except Exception as e:   # no interface plugged in yet: the UI can start it later
+            print(f"could not start {autostart}: {e}")
+    srv = ThreadingHTTPServer((host, port), make_handler(engine, hub))
     srv.daemon_threads = True
-    url = f"http://127.0.0.1:{port}/"
+    url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '') else host}:{port}/"
     print(f"SoundLoc UI on {url}  (Ctrl+C to quit)")
     if open_browser:
         import webbrowser

@@ -148,6 +148,82 @@ def run_direction(n, rng):
     return dict(median_deg=float(np.median(e)), p90_deg=float(np.percentile(e, 90)))
 
 
+def run_finder(n, rng, ranges=(0.3, 0.6, 1.0, 1.5, 2.0, 3.0)):
+    """Hand-held Finder (16-mic UMA-16-like array): direction and distance by range."""
+    from .finder import grid_geometry
+    room, dev = np.array([6.0, 5.0, 2.7]), np.array([3.0, 0.6, 1.3])
+    rel = np.array(grid_geometry())
+    loc = Localizer(rel, FS, 343.0, mode="finder", band=(400.0, 8000.0))
+    out = {}
+    for r in ranges:
+        ang, rerr, t = [], [], []
+        for _ in range(n):
+            for _ in range(200):
+                u = rng.normal(size=3)
+                u[1] = abs(u[1]) + 0.8
+                u /= np.linalg.norm(u)
+                src = dev + u * r
+                if np.all(src > 0.15) and np.all(src < room - 0.15):
+                    break
+            x, st = simulate(room, dev + rel, src, FS, 0.5, rng.choice(["clap", "knock", "voice"]), 20, rng=rng)
+            t0 = time.time()
+            f = loc.locate(x[st - 240: st + int(0.03 * FS)], x[: st - 300])
+            t.append(time.time() - t0)
+            p = np.asarray(f.position)
+            ang.append(float(np.degrees(np.arccos(np.clip(p @ u / np.linalg.norm(p), -1, 1)))))
+            if f.range_m is not None:
+                rerr.append(abs(f.range_m - r))
+        out[f"{r:g}m"] = dict(dir_median_deg=float(np.median(ang)), dir_p90_deg=float(np.percentile(ang, 90)),
+                              range_given=len(rerr) / n,
+                              range_median_err_m=float(np.median(rerr)) if rerr else None,
+                              mean_time_s=float(np.mean(t)))
+    return out
+
+
+def run_phone(n, rng, sounds_per_pose=(1, 2), ranges=(1.0, 2.0, 4.0)):
+    """Phone-only: two mics 15 cm apart + motion sensors, three poses (see soundloc.phone)."""
+    from .phone import pair_tdoa, solve_direction
+    c, d = 343.0, 0.15
+
+    def rot(v, ax, a):
+        ax = ax / np.linalg.norm(ax)
+        return v * np.cos(a) + np.cross(ax, v) * np.sin(a) + ax * (ax @ v) * (1 - np.cos(a))
+
+    out = {}
+    for name, room, rt in [("living room", np.array([6.0, 5.0, 2.7]), 0.4), ("office", np.array([10.0, 8.0, 3.0]), 0.8)]:
+        for per in sounds_per_pose:
+            for r in ranges:
+                errs, amb = [], []
+                for _ in range(n):
+                    for _ in range(200):
+                        ph = rng.uniform([0.6, 0.6, 1.0], room - [0.6, 0.6, 1.2])
+                        u = rng.normal(size=3)
+                        u /= np.linalg.norm(u)
+                        src = ph + u * r
+                        if np.all(src > 0.2) and np.all(src < room - 0.2):
+                            break
+                    yaw = rng.uniform(0, 2 * np.pi)
+                    poses = [np.array([0, 0, 1.0]), np.array([np.sin(yaw), -np.cos(yaw), 0]),
+                             np.array([np.cos(yaw), np.sin(yaw), 0])]
+                    A, K = [], []
+                    for b in poses:
+                        for _ in range(per):
+                            ax = rot(b, rng.normal(size=3), np.radians(rng.normal(0, 12)))   # hand
+                            p = ph + rng.normal(0, 0.03, 3)
+                            x, st = simulate(room, np.array([p - ax * d / 2, p + ax * d / 2]), src, FS, rt,
+                                             rng.choice(["clap", "knock", "voice"]), 20, rng=rng)
+                            tau = pair_tdoa(x[st - 480: st + int(0.03 * FS)], FS, d / c * 1.3, noise=x[: st - 600])
+                            A.append(rot(ax, rng.normal(size=3), np.radians(rng.normal(0, 3))))   # sensor error
+                            K.append(c * tau / (d * rng.normal(1, 0.02)))                        # calibration error
+                    uh, _, a = solve_direction(A, K)
+                    errs.append(float(np.degrees(np.arccos(np.clip(uh @ u, -1, 1)))))
+                    amb.append(a > 0.8)
+                out[f"{name}, {3 * per} sounds, {r:g} m"] = dict(
+                    median_deg=float(np.median(errs)), p90_deg=float(np.percentile(errs, 90)),
+                    ambiguous=float(np.mean(amb)))
+    return out
+
+
 def run(quick=False, out="bench/results.json", seed=7):
     rng = np.random.default_rng(seed)
     n = 3 if quick else 8
@@ -167,6 +243,17 @@ def run(quick=False, out="bench/results.json", seed=7):
     print("\nclap calibration (8 mics, worst mic error):", results["calibration"])
     results["direction_uma16"] = run_direction(8 if quick else 24, rng)
     print("compact 16-mic array direction error:", results["direction_uma16"])
+    results["finder"] = run_finder(4 if quick else 12, rng)
+    print("\nhand-held Finder (16 mics), by distance:")
+    for k, v in results["finder"].items():
+        e = v["range_median_err_m"]
+        err = "-" if e is None else f"{e * 100:.1f} cm"
+        print(f"  {k:5s} direction {v['dir_median_deg']:.1f} deg (p90 {v['dir_p90_deg']:.1f})  "
+              f"distance given {v['range_given'] * 100:.0f}%  error {err}")
+    results["phone"] = run_phone(4 if quick else 20, rng)
+    print("\nphone only (2 mics + motion sensors):")
+    for k, v in results["phone"].items():
+        print(f"  {k:32s} median {v['median_deg']:.1f} deg  p90 {v['p90_deg']:.1f} deg  ambiguous {v['ambiguous'] * 100:.0f}%")
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_text(json.dumps(results, indent=2))
     return results

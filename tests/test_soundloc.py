@@ -112,3 +112,57 @@ def test_hotspot_rejects_outliers():
     pts = [[1, 1, 1]] * 5 + [[4, 4, 1], [6, 1, 2]]
     c, n = hotspot(pts)
     assert n == 5 and np.allclose(c, [1, 1, 1])
+
+
+# ---------------------------------------------------------------- hand-held Finder
+def test_finder_direction_and_range():
+    from soundloc.finder import grid_geometry
+    rng = np.random.default_rng(4)
+    room, dev = np.array([6.0, 5.0, 2.7]), np.array([3.0, 0.6, 1.3])
+    rel = np.array(grid_geometry())
+    assert rel.shape == (16, 3) and np.allclose(rel.mean(0), 0)
+    loc = Localizer(rel, FS, 343.0, mode="finder", band=(400.0, 8000.0))
+    for r, want_range in [(0.5, True), (2.5, False)]:
+        u = np.array([0.3, 1.0, 0.2])
+        u /= np.linalg.norm(u)
+        x, st = simulate(room, dev + rel, dev + u * r, FS, 0.5, "knock", 25, rng=rng)
+        f = loc.locate(x[st - 240: st + int(0.03 * FS)], x[: st - 300])
+        p = np.asarray(f.position)
+        assert np.degrees(np.arccos(p @ u / np.linalg.norm(p))) < 4
+        if want_range:
+            assert f.range_m is not None and abs(f.range_m - r) < 0.05
+        else:
+            assert f.range_m is None   # too far to measure: say so rather than guess
+
+
+def test_guidance_and_quaternions():
+    from soundloc.finder import rotate, to_device
+    from soundloc.localize import guidance
+    g = guidance([1.0, 1.0, 0.0])
+    assert abs(g["right_deg"] - 45) < 1e-6 and abs(g["up_deg"]) < 1e-6
+    q = [np.cos(np.pi / 8), 0, 0, np.sin(np.pi / 8)]          # 45 deg about z
+    v = np.array([0.2, 0.9, 0.3])
+    assert np.allclose(to_device(q, rotate(q, v)), v)
+
+
+# ---------------------------------------------------------------- phone only
+def test_phone_pair_tdoa_sign_and_direction():
+    from soundloc.phone import pair_tdoa, solve_direction, calibrate
+    rng = np.random.default_rng(2)
+    room, d, c = np.array([6.0, 5.0, 2.7]), 0.15, 343.0
+    ph = np.array([3.0, 2.5, 1.3])
+    src = np.array([4.5, 3.8, 2.0])
+    u = (src - ph) / np.linalg.norm(src - ph)
+    A, K = [], []
+    for ax in ([0, 0, 1.0], [1.0, 0, 0], [0, 1.0, 0]):
+        ax = np.array(ax)
+        mics = np.array([ph - ax * d / 2, ph + ax * d / 2])      # bottom, top
+        x, st = simulate(room, mics, src, FS, 0.4, "clap", 25, rng=rng)
+        tau = pair_tdoa(x[st - 480: st + int(0.03 * FS)], FS, d / c * 1.3, noise=x[: st - 600])
+        assert abs(c * tau / d - ax @ u) < 0.08
+        A.append(ax)
+        K.append(c * tau / d)
+    est, spread, amb = solve_direction(A, K)
+    assert np.degrees(np.arccos(est @ u)) < 6 and amb < 0.8
+    sp, off = calibrate(d / c + 1e-5, -d / c + 1e-5)
+    assert abs(sp - d) < 1e-9 and abs(off - 1e-5) < 1e-12

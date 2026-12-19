@@ -295,5 +295,111 @@
   "direction_uma16": {
     "median_deg": 2.047099198549133,
     "p90_deg": 3.5168054604592993
+  },
+  "finder": {
+    "0.3m": {
+      "dir_median_deg": 0.101563897365912,
+      "dir_p90_deg": 0.13941784743711852,
+      "range_given": 1.0,
+      "range_median_err_m": 0.004238371167094607,
+      "mean_time_s": 0.0715676744778951
+    },
+    "0.6m": {
+      "dir_median_deg": 0.0979286369653809,
+      "dir_p90_deg": 0.3317931358795318,
+      "range_given": 1.0,
+      "range_median_err_m": 0.008714860962566073,
+      "mean_time_s": 0.06955661376317342
+    },
+    "1m": {
+      "dir_median_deg": 0.3294881576169292,
+      "dir_p90_deg": 0.6383988501196147,
+      "range_given": 0.5,
+      "range_median_err_m": 0.024509567146009048,
+      "mean_time_s": 0.07341277599334717
+    },
+    "1.5m": {
+      "dir_median_deg": 0.8068633439113211,
+      "dir_p90_deg": 1.8418989087949655,
+      "range_given": 0.08333333333333333,
+      "range_median_err_m": 0.31770468434762433,
+      "mean_time_s": 0.07084510723749797
+    },
+    "2m": {
+      "dir_median_deg": 1.3130586765829033,
+      "dir_p90_deg": 2.791328561867317,
+      "range_given": 0.0,
+      "range_median_err_m": null,
+      "mean_time_s": 0.07254397869110107
+    },
+    "3m": {
+      "dir_median_deg": 1.6243647674063797,
+      "dir_p90_deg": 2.224646485683202,
+      "range_given": 0.0,
+      "range_median_err_m": null,
+      "mean_time_s": 0.07280085484186809
+    }
+  },
+  "phone": {
+    "living room, 3 sounds, 1 m": {
+      "median_deg": 2.1036783935399583,
+      "p90_deg": 4.6147594517150425,
+      "ambiguous": 0.0
+    },
+    "living room, 3 sounds, 2 m": {
+      "median_deg": 2.3980624241487183,
+      "p90_deg": 5.607183964545119,
+      "ambiguous": 0.05
+    },
+    "living room, 3 sounds, 4 m": {
+      "median_deg": 2.7494837363782123,
+      "p90_deg": 8.075510861636777,
+      "ambiguous": 0.1
+    },
+    "living room, 6 sounds, 1 m": {
+      "median_deg": 1.9579733677849571,
+      "p90_deg": 4.4759859872667365,
+      "ambiguous": 0.0
+    },
+    "living room, 6 sounds, 2 m": {
+      "median_deg": 2.129973531056609,
+      "p90_deg": 4.452394855707733,
+      "ambiguous": 0.0
+    },
+    "living room, 6 sounds, 4 m": {
+      "median_deg": 3.033475408539505,
+      "p90_deg": 4.86973578962972,
+      "ambiguous": 0.05
+    },
+    "office, 3 sounds, 1 m": {
+      "median_deg": 3.2329994338900523,
+      "p90_deg": 5.855858724089275,
+      "ambiguous": 0.0
+    },
+    "office, 3 sounds, 2 m": {
+      "median_deg": 2.6927846175413377,
+      "p90_deg": 4.214278673633007,
+      "ambiguous": 0.0
+    },
+    "office, 3 sounds, 4 m": {
+      "median_deg": 2.344088984826932,
+      "p90_deg": 4.520950752040193,
+      "ambiguous": 0.05
+    },
+    "office, 6 sounds, 1 m": {
+      "median_deg": 2.251996234944171,
+      "p90_deg": 4.617363488924663,
+      "ambiguous": 0.0
+    },
+    "office, 6 sounds, 2 m": {
+      "median_deg": 2.3101894392570017,
+      "p90_deg": 4.185187412161702,
+      "ambiguous": 0.0
+    },
+    "office, 6 sounds, 4 m": {
+      "median_deg": 2.574874516511975,
+      "p90_deg": 4.694969138986906,
+      "ambiguous": 0.0
+    }
   }
 }
