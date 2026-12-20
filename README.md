@@ -31,14 +31,14 @@ where 8 mics fail (see `bench/results.json`).
 To get a direction only (a DIY acoustic camera), use a miniDSP UMA-16 v2 (16 MEMS mics,
 about €300–370) with `"mode": "direction"`. The median error is about 2° in simulation.
 
-## Three ways to use it
+## Four ways to use it
 
-| | Fixed kit (above) | Finder: one hand-held device | Phone only |
-|---|---|---|---|
-| What you get | x, y, z of every sound, logged around the clock | Arrow to the sound in 3D, plus distance within about 1 m | Arrow to the sound in 3D, then a level guide |
-| Hardware | Interface, 8 mics, cables, laptop | UMA-16 array, Raspberry Pi 5, battery, orientation sensor | A phone whose browser gives stereo |
-| Cost | about €550 | about €475 | €0 |
-| Simulated accuracy | 0.4–2.3 cm in open rooms | 0.1–1.6° direction; distance ±1 cm to 0.6 m | 2–3° median after 3–6 sounds |
+| | Fixed kit (above) | Finder: one hand-held device | Phone only | Sweep: phone + AR |
+|---|---|---|---|---|
+| What you get | x, y, z of every sound, logged around the clock | Arrow to the sound in 3D, plus distance within about 1 m | Arrow to the sound in 3D, then a level guide | A marker on the camera image, distance included, for steady sounds |
+| Hardware | Interface, 8 mics, cables, laptop | UMA-16 array, Raspberry Pi 5, battery, orientation sensor | A phone whose browser gives stereo | An Android phone with ARCore and stereo mics |
+| Cost | about €550 | about €475 | €0 | €0 |
+| Simulated accuracy | 0.4–2.3 cm in open rooms | 0.1–1.6° direction; distance ±1 cm to 0.6 m | 2–3° median after 3–6 sounds | 2–4 cm at 1 m; direction 1–2° at 2 m |
 
 ## Finder: one hand-held device (about €475)
 
@@ -102,6 +102,39 @@ the mic spacing and channel order once.
   phone vibrates at each new loudest spot. Further away, echoes make loudness useless:
   holding the phone against your chest gave a 30–90° median error at 1–8 m in simulation,
   which is why the app uses the two mics instead.
+
+## Sweep: steady sounds, phone only (free): https://up-to-tech.github.io/soundloc/sweep/
+
+For sounds that keep going: a hum, a whining bearing, a fan, a hissing leak. Wave the phone
+in a figure of eight, about a metre wide, for about ten seconds, tilting it as you go. WebXR
+(ARCore) tracks where the phone is in every camera frame. Every 85 ms the two mics give a
+cone of directions from a known point; cones from points a metre apart cross at the source,
+so you get a 3D point with its distance, shown as a marker on the camera image
+(`soundloc/sweep.py` is the reference the web app follows; `docs/sweep/sweep-core.js` is its
+port).
+
+Simulated, one phone waved for about 10 s, AR tracking off by 1 cm and 1°, living room with
+RT60 0.5 s, 20 dB SNR, 6 runs each (`bench/results.log`):
+
+| Steady sound | 1 m away | 2 m away | 3 m away |
+|---|---|---|---|
+| Fan or hiss (broadband) | 2.4 cm (direction 0.7°) | 16 cm (0.9°) | 48 cm (2.1°) |
+| Motor hum with harmonics | 3.8 cm (0.6°) | 42 cm (1.4°) | 82 cm (6.8°) |
+| Whine, 1.8 kHz and harmonics | 4.2 cm (0.9°) | 42 cm (3.0°) | unreliable |
+| Single 2.8 kHz beep | 17 cm, half flagged ambiguous | unreliable | unreliable |
+
+Median position error, median direction error in brackets. Echoes of a steady sound never stop,
+so the distance blurs beyond about 1.5 m while the direction holds. The app says so: from
+afar it shows the direction, and a second sweep from about 1 m gives the spot.
+
+* Needs Chrome on an Android phone with ARCore (Google Play Services for AR) that delivers
+  both mics as stereo. iPhones have no WebXR in Safari and give one mic: they get the demo only.
+* Calibration is the phone finder's: snap twice above and twice below the phone, once.
+* It has not been tried on real phones yet. The phone's body, the browser's audio processing and
+  the time between audio and camera frames will add error.
+* Test without a phone: `node tests/sweep_core_test.js` (the maths) and
+  `node tests/sweep_e2e.js` (the whole page in headless Chromium, with a fake AR session
+  and a fake stereo microphone; serve `docs/` on port 8811 first).
 
 ## Placement rules
 

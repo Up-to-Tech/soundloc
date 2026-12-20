@@ -166,3 +166,42 @@ def test_phone_pair_tdoa_sign_and_direction():
     assert np.degrees(np.arccos(est @ u)) < 6 and amb < 0.8
     sp, off = calibrate(d / c + 1e-5, -d / c + 1e-5)
     assert abs(sp - d) < 1e-9 and abs(off - 1e-5) < 1e-12
+
+
+# ---------------------------------------------------------------- sweep
+def test_sweep_window_candidates_sign():
+    from soundloc.sweep import window_candidates
+    rng = np.random.default_rng(0)
+    s = rng.standard_normal(4096 + 64)
+    d = 12                                   # top mic hears it 12 samples before the bottom one
+    x = np.stack([s[:4096], s[d:4096 + d]], 1)
+    c = window_candidates(x, FS, 0.15)
+    assert c and abs(c[0][0] - 343 * d / FS / 0.15) < 0.02
+
+
+def test_sweep_solve_exact_cones():
+    from soundloc.sweep import mic_points, predicted_cos, solve, sweep_path
+    rng = np.random.default_rng(1)
+    src = np.array([0.4, 2.0, 1.1])
+    pos, axes = sweep_path([0, 0, 1.3], src, 80, rng)
+    b, t = mic_points(pos, axes, 0.15)
+    cos = predicted_cos(src, b, t, 0.15)[0]
+    r = solve(pos, axes, [[(float(c), 1.0)] for c in cos], 0.15)
+    assert np.linalg.norm(np.asarray(r["point"]) - src) < 0.01
+
+
+def test_sweep_reverberant_fan():
+    from soundloc.sweep import simulate_sweep
+    err, r = simulate_sweep("fan", 1.0, n_windows=60, rng=np.random.default_rng(2))
+    assert err < 0.15, r
+
+
+def test_sweep_page_maths_in_node():
+    import shutil
+    import subprocess
+    from pathlib import Path
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    root = Path(__file__).resolve().parent.parent
+    subprocess.run([node, str(root / "tests" / "sweep_core_test.js")], check=True, cwd=root)

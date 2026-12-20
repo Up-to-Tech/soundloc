@@ -74,7 +74,7 @@ a{color:var(--cool)}
 <p>For each sound, the app keeps the first 10 ms after it reaches each mic, so echoes cannot fool it. Cross-correlation gives the time difference, and the phone's motion sensors give the direction of its long axis. That makes a cone of possible directions. Cones from different poses cross at the source.</p>
 <p>In simulated rooms, six sounds in three poses gave a median error of 2–4° at 1–4 m. A real phone body and the browser's audio processing will make it worse, and it has not been tested on real phones yet.</p>
 <p>It needs a browser that delivers both mics as stereo. Many Android phones in Chrome do; iPhones in Safari give one channel, so on an iPhone only the level guide works. When you walk, press New position, because the direction changes as you move.</p>
-<p>Part of <a href="https://github.com/Up-to-Tech/soundloc">SoundLoc</a>. For a dedicated device that also measures distance, see <a href="../#carry">the Finder</a>.</p>
+<p>Part of <a href="https://github.com/Up-to-Tech/soundloc">SoundLoc</a>. For a dedicated device that also measures distance, see <a href="../#carry">the Finder</a>. For steady sounds such as a hum or a whine, use <a href="../sweep/">Sweep</a>.</p>
 </details>
 </div>
 

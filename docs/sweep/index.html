@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>SoundLoc Sweep</title>
+<meta name="description" content="Find a steady sound (a hum, a whine, a fan, a beeper) by waving your phone: AR tracking and the phone's two microphones pin the sound in 3D on the camera image.">
+<style>
+:root{color-scheme:dark;--bg:#0b0f14;--ink:#eef2f6;--mute:#9aa5b3;--line:#263040;--hot:#ff8a4c;--cool:#59b6ff;--ok:#5fd39a;--bad:#ff6b6b}
+*{box-sizing:border-box;min-width:0}
+html,body{min-height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
+  padding:max(12px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+.app{max-width:560px;margin:0 auto;display:grid;gap:14px}
+header{display:flex;align-items:center;gap:10px}
+h1{font-size:22px;margin:0;flex:1}
+#st{font-size:14px;color:var(--mute)}
+h2{font-size:clamp(24px,6.5vw,32px);line-height:1.12;margin:0}
+p{margin:0}
+.sub{color:var(--mute);font-size:15px}
+button{font:inherit;min-height:48px;padding:10px 18px;border-radius:10px;border:1px solid var(--line);background:#141b24;color:var(--ink);cursor:pointer}
+button.go{background:var(--hot);border-color:var(--hot);color:#111;font-weight:700}
+button:focus-visible{outline:3px solid var(--cool);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.card{border:1px solid var(--line);border-radius:12px;padding:14px;display:grid;gap:10px}
+.steps{margin:0;padding-left:22px;display:grid;gap:6px;color:var(--mute);font-size:15px}
+.steps b{color:var(--ink)}
+.check{font-size:14px;color:var(--mute)}
+.check .ok{color:var(--ok)}.check .no{color:var(--bad)}
+.figs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center}
+.figs b{display:block;font-size:24px;font-variant-numeric:tabular-nums}
+.figs span{font-size:13px;color:var(--mute)}
+.views{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.views figure{margin:0}
+.views canvas{width:100%;aspect-ratio:1;display:block;background:#10161e;border-radius:10px}
+.views figcaption{font-size:13px;color:var(--mute);margin-top:4px}
+details{border-top:1px solid var(--line);padding-top:10px;color:var(--mute);font-size:15px}
+summary{cursor:pointer;color:var(--ink);min-height:44px;display:flex;align-items:center}
+details p{margin:8px 0}
+a{color:var(--cool)}
+[hidden]{display:none!important}
+/* AR overlay */
+#ar{position:fixed;inset:0;color:#fff;font:16px/1.4 system-ui,sans-serif;pointer-events:none}
+#ar .top{position:absolute;left:0;right:0;top:0;padding:max(14px,env(safe-area-inset-top)) 16px 14px;background:linear-gradient(#000c,#0000);display:grid;gap:8px;pointer-events:auto}
+#ar .bottom{position:absolute;left:0;right:0;bottom:0;padding:16px 16px max(18px,env(safe-area-inset-bottom));background:linear-gradient(#0000,#000d);display:grid;gap:10px;pointer-events:auto}
+#ar h3{margin:0;font-size:22px;line-height:1.2;text-shadow:0 1px 3px #000}
+#ar .sub{color:#e3e8ee;text-shadow:0 1px 3px #000}
+.meters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.meter{font-size:13px;color:#e3e8ee}
+.meter i{display:block;height:8px;border-radius:4px;background:#ffffff33;margin-top:4px;overflow:hidden}
+.meter i b{display:block;height:100%;width:0;background:var(--hot)}
+.meter.done i b{background:var(--ok)}
+#marker{position:absolute;left:0;top:0;transform:translate(-50%,-50%);display:grid;justify-items:center;gap:4px}
+#marker .dot{width:34px;height:34px;border-radius:50%;border:3px solid var(--hot);box-shadow:0 0 0 6px #ff8a4c44,0 0 18px #ff8a4c;background:#ff8a4c55}
+#marker .lab{background:#000b;border-radius:6px;padding:3px 8px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+#edge{position:absolute;left:0;top:0;transform:translate(-50%,-50%);background:#000b;color:#fff;border-radius:18px;padding:6px 12px;font-weight:700;white-space:nowrap}
+</style>
+</head>
+<body>
+<div class="app">
+<header><h1>SoundLoc Sweep</h1><span id="st">not listening</span></header>
+
+<section id="intro" class="card">
+<h2>Find a steady sound by waving your phone</h2>
+<p class="sub">For sounds that keep going: a hum, a whining bearing, a fan, a beeper, a hissing leak. Wave the phone for about ten seconds. Its camera tracks where it is, its two mics hear the sound from each point, and the sound is pinned in 3D on the camera image, distance included.</p>
+<ol class="steps">
+<li><b>Allow the microphone</b> and snap your fingers twice above and twice below the phone, once, to measure its mics.</li>
+<li><b>Point the camera at the area</b> and start the sweep.</li>
+<li><b>Wave the phone in a big figure of eight</b>, about a metre wide, tilting and turning it as you go.</li>
+<li><b>Press Locate.</b> A marker appears on the source.</li>
+</ol>
+<p class="check" id="check">Checking this phone…</p>
+<div class="row"><button class="go" id="start" type="button">Start</button><button id="demo" type="button">Try the demo</button></div>
+<p class="sub">Nothing is recorded or sent anywhere: all the work happens on the phone.</p>
+</section>
+
+<section id="cal" class="card" hidden>
+<h2 id="calsay">Snap your fingers just above the top of the phone</h2>
+<p class="sub" id="calsub">Hold the phone upright, about 10 cm away. This one-time step measures its two mics.</p>
+<div class="row"><button id="calskip" type="button">Skip, assume 15 cm</button></div>
+</section>
+
+<section id="ready" class="card" hidden>
+<h2>Make the sound happen, then start the sweep</h2>
+<p class="sub" id="readysub">Stand one to three metres from the area. The sound must keep playing during the whole sweep.</p>
+<div class="row"><button class="go" id="arstart" type="button">Start the AR sweep</button><button id="recal" type="button">Measure mics again</button></div>
+</section>
+
+<section id="result" class="card" hidden>
+<h2 id="rsay">Result</h2>
+<p class="sub" id="rsub"></p>
+<div class="figs"><div><b id="rdist">–</b><span>from the sweep</span></div><div><b id="rspread">–</b><span>uncertainty</span></div><div><b id="rn">–</b><span>windows used</span></div></div>
+<div class="views">
+<figure><canvas id="top" aria-label="Top view of the sweep path and the sound"></canvas><figcaption>From above: your path in blue, the sound in orange</figcaption></figure>
+<figure><canvas id="side" aria-label="Side view of the sweep path and the sound"></canvas><figcaption>From the side: ahead to the right, up is up</figcaption></figure>
+</div>
+<div class="row"><button class="go" id="again" type="button">Sweep again</button><button id="back" type="button">Back</button></div>
+</section>
+
+<details>
+<summary>How it works and its limits</summary>
+<p>Every 85 ms the app compares the top and bottom mics. The time difference between them gives a cone of directions around the phone's long axis. WebXR (ARCore) says where the phone was and how it was tilted at that moment. Cones from points up to a metre apart cross at the source, so you get its distance, not only its direction.</p>
+<p>Above about 1 kHz a pure tone fits more than one time difference between two mics 15 cm apart. The app keeps up to three candidates per window and lets the whole sweep decide. Broadband sounds such as fans, hisses and motors with many harmonics work best; a single pure beep is the hardest.</p>
+<p>It needs Chrome on an Android phone that supports ARCore and gives both mics as stereo. iPhones have no WebXR in Safari and give one mic, so on an iPhone only the demo works. Results so far come from simulation; real phones add their own errors.</p>
+<p>Part of <a href="https://github.com/Up-to-Tech/soundloc">SoundLoc</a>. For one-off knocks and clicks, use <a href="../finder/">the phone finder</a>.</p>
+</details>
+</div>
+
+<div id="ar" hidden>
+<div class="top">
+<h3 id="say">Wave the phone in a big figure of eight</h3>
+<p class="sub" id="sub">About a metre wide, tilting it left, right, up and down as you go. Keep the sound playing.</p>
+<div class="meters">
+<div class="meter" id="mw">Width <span id="vw">0.0 m</span><i><b></b></i></div>
+<div class="meter" id="mt">Tilt <span id="vt">0°</span><i><b></b></i></div>
+<div class="meter" id="mn">Listened <span id="vn">0 s</span><i><b></b></i></div>
+</div>
+</div>
+<div id="marker" hidden><div class="dot"></div><div class="lab" id="mlab">–</div></div>
+<div id="edge" hidden>–</div>
+<div class="bottom">
+<p class="sub" id="lvl">Sound level –</p>
+<div class="row"><button class="go" id="locate" type="button" disabled>Locate</button><button id="more" type="button" hidden>Sweep more</button><button id="fresh" type="button" hidden>New sweep</button><button id="exit" type="button">Exit</button></div>
+</div>
+</div>
+
+<script src="sweep-core.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id),K=window.SweepCore,C=K.C;
+const S={fs:48000,ctx:null,stereo:null,spacing:0.15,offset:0,cal:null,win:4096,buf:[[],[]],bufN:0,bufT:null,
+  ring:null,N:0,w:0,floor:null,last:0,pending:[],calTaus:[],session:null,refSpace:null,poses:[],meas:[],sweeping:false,
+  result:null,ctxOff:0,level:-120,demo:null};
+try{const c=JSON.parse(localStorage.getItem('soundloc-phone-cal')||'null');if(c&&Math.abs(c.spacing)>0.04){S.spacing=c.spacing;S.offset=c.offset;S.cal=c}}catch(e){}
+window.__sweep=S;
+const show=id=>{for(const s of['intro','cal','ready','result'])$(s).hidden=s!==id};
+
+// ---------- support check ----------
+let arOK=false;
+(async()=>{
+  const parts=[];
+  try{arOK=!!(navigator.xr&&await navigator.xr.isSessionSupported('immersive-ar'))}catch(e){arOK=false}
+  parts.push(arOK?'<span class="ok">AR tracking: yes</span>':'<span class="no">AR tracking: not in this browser</span>');
+  parts.push(navigator.mediaDevices?'<span class="ok">microphone: yes</span>':'<span class="no">microphone: no</span>');
+  $('check').innerHTML=parts.join(' · ')+(arOK?'. Stereo is checked once the mic is on.':'. Sweep needs Chrome on an Android phone with ARCore. The demo works anywhere.');
+  if(!arOK)$('start').textContent='Start anyway';
+})();
+
+// ---------- audio ----------
+const worklet=`class P extends AudioWorkletProcessor{process(i){const x=i[0];if(!x||!x[0])return true;
+this.port.postMessage([x[0].slice(),(x[1]||x[0]).slice(),!!x[1],currentTime]);return true}}registerProcessor('p',P)`;
+async function startAudio(){
+  let stream;
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:{ideal:2},echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}
+  catch(e){$('st').textContent='microphone refused';return false}
+  S.ctx=new AudioContext();S.fs=S.ctx.sampleRate;S.N=Math.round(2*S.fs);S.ring=[new Float32Array(S.N),new Float32Array(S.N)];
+  await S.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet],{type:'text/javascript'})));
+  const src=S.ctx.createMediaStreamSource(stream),node=new AudioWorkletNode(S.ctx,'p',{channelCount:2,channelCountMode:'explicit',channelInterpretation:'discrete'});
+  src.connect(node);node.port.onmessage=e=>onBlock(e.data);
+  $('st').textContent='listening';return true;
+}
+let diff=0,seen=0,e0=0,e1=0;
+function onBlock([a,b,two,t]){
+  const n=a.length,fs=S.fs;
+  if(S.ctx.getOutputTimestamp){const ts=S.ctx.getOutputTimestamp();if(ts.performanceTime)S.ctxOff=ts.performanceTime-ts.contextTime*1000}
+  for(let i=0;i<n;i++){const k=(S.w+i)%S.N;S.ring[0][k]=a[i];S.ring[1][k]=b[i];if(two&&seen<fs*2){diff=Math.max(diff,Math.abs(a[i]-b[i]));e0+=a[i]*a[i];e1+=b[i]*b[i]}}
+  S.w+=n;seen+=n;
+  if(seen>=fs*2&&S.stereo===null){S.stereo=diff>1e-5&&Math.min(e0,e1)>0.01*Math.max(e0,e1)&&e1>1e-12;
+    if(!S.stereo){$('st').textContent='one mic channel only';$('readysub').textContent='This browser gives only one mic channel, so Sweep cannot measure directions here. It needs Chrome on Android with stereo mics. You can still try the demo.';$('arstart').disabled=true;if(!$('cal').hidden)show('ready')}}
+  // level
+  let e=0;for(let i=0;i<n;i++)e+=a[i]*a[i]+b[i]*b[i];S.level=0.9*S.level+0.1*10*Math.log10(e/(2*n)+1e-14);
+  if(!$('cal').hidden)snapDetect(n);
+  // windows for the sweep
+  if(S.sweeping){
+    if(S.bufT===null)S.bufT=t;
+    S.buf[0].push(a.slice());S.buf[1].push(b.slice());S.bufN+=n;
+    if(S.bufN>=S.win){const cat=c=>{const o=new Float64Array(S.win);let k=0;for(const v of c){const m=Math.min(v.length,S.win-k);for(let i=0;i<m;i++)o[k+i]=v[i];k+=m;if(k>=S.win)break}return o};
+      const x0=cat(S.buf[0]),x1=cat(S.buf[1]),tc=(S.bufT+S.win/2/fs)*1000+S.ctxOff;S.buf=[[],[]];S.bufN=0;S.bufT=null;addWindow(x0,x1,tc)}
+  }
+}
+
+// ---------- calibration with finger snaps ----------
+function snapDetect(n){
+  const fr=Math.round(0.005*S.fs);
+  for(let s=S.w-n;s+fr<=S.w;s+=fr){let e=0;for(let i=s;i<s+fr;i++){const k=i%S.N,km=(i-1+S.N)%S.N,v=S.ring[0][k]+S.ring[1][k]-S.ring[0][km]-S.ring[1][km];e+=v*v}
+    const db=10*Math.log10(e/fr+1e-14);if(S.floor===null)S.floor=db;
+    if(db>S.floor+12&&s-S.last>0.3*S.fs){S.last=s;S.pending.push(s)}
+    S.floor+=(db<S.floor+3?0.05:0.002)*(db-S.floor)}
+  const post=Math.round(0.03*S.fs);
+  S.pending=S.pending.filter(o=>{if(S.w<o+post)return true;snap(o);return false});
+}
+const get=(ch,a,b)=>{const o=new Float64Array(b-a);for(let i=a;i<b;i++)o[i-a]=S.ring[ch][((i%S.N)+S.N)%S.N];return o};
+function snap(o){
+  if(!S.stereo&&S.stereo!==null)return;
+  const fs=S.fs,a=o-Math.round(0.01*fs),b=o+Math.round(0.03*fs),na=a-Math.round(0.3*fs),nb=a-Math.round(0.02*fs);
+  const r=K.snapTdoa(get(0,a,b),get(1,a,b),get(0,na,nb),get(1,na,nb),fs);S.calTaus.push(r.tau);
+  const n=S.calTaus.length;
+  if(n===1){$('calsub').textContent='Once more above the top.';return}
+  if(n===2){$('calsay').textContent='Now snap just below the bottom of the phone';$('calsub').textContent='Twice, about 10 cm below it.';return}
+  if(n===3){$('calsub').textContent='Once more below the bottom.';return}
+  const top=(S.calTaus[0]+S.calTaus[1])/2,bot=(S.calTaus[2]+S.calTaus[3])/2,sp=C*(top-bot)/2,off=(top+bot)/2;
+  if(Math.abs(sp)<0.04||Math.abs(sp)>0.3){S.calTaus=[];$('calsay').textContent='That did not work, try again';$('calsub').textContent=`Measured spacing ${(sp*100).toFixed(1)} cm. Snap close to the edge, in line with the phone, starting above the top.`;return}
+  S.spacing=sp;S.offset=off;S.cal={spacing:sp,offset:off};try{localStorage.setItem('soundloc-phone-cal',JSON.stringify(S.cal))}catch(e){}
+  show('ready');
+}
+function showCal(){S.calTaus=[];$('calsay').textContent='Snap your fingers just above the top of the phone';$('calsub').textContent='Hold the phone upright, about 10 cm away. This one-time step measures its two mics.';show('cal')}
+$('calskip').addEventListener('click',()=>{S.spacing=0.15;S.offset=0;show('ready')});
+$('recal').addEventListener('click',showCal);
+$('start').addEventListener('click',async()=>{if(!S.ctx&&!(await startAudio()))return;try{await navigator.wakeLock?.request('screen')}catch(e){}if(S.cal)show('ready');else showCal()});
+
+// ---------- AR session ----------
+function deviceTop(){const a=((screen.orientation&&screen.orientation.angle)||window.orientation||0)*Math.PI/180;return[-Math.sin(a),Math.cos(a),0]}
+$('arstart').addEventListener('click',async()=>{
+  if(!navigator.xr){$('readysub').textContent='This browser has no WebXR. Use Chrome on an Android phone with ARCore.';return}
+  $('ar').hidden=false;
+  try{
+    const s=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['local','dom-overlay'],domOverlay:{root:$('ar')}});
+    S.session=s;
+    const cv=document.createElement('canvas'),gl=cv.getContext('webgl',{xrCompatible:true,alpha:true});
+    await s.updateRenderState({baseLayer:new XRWebGLLayer(s,gl)});
+    S.refSpace=await s.requestReferenceSpace('local');
+    s.addEventListener('end',()=>{S.session=null;S.sweeping=false;$('ar').hidden=true;if(S.result)showResult(S.meas,S.result,null);else show('ready')});
+    $('ar').addEventListener('beforexrselect',e=>e.preventDefault());
+    newSweep();
+    s.requestAnimationFrame(function frame(t,f){
+      const p=f.getViewerPose(S.refSpace);
+      const l=s.renderState.baseLayer;gl.bindFramebuffer(gl.FRAMEBUFFER,l.framebuffer);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+      if(p){const o=p.transform.orientation,q=[o.x,o.y,o.z,o.w],ps=p.transform.position;
+        S.poses.push({t,pos:[ps.x,ps.y,ps.z],axis:K.qrot(q,deviceTop())});if(S.poses.length>4000)S.poses.splice(0,1000);
+        if(S.result)placeMarker(p.views[0],[ps.x,ps.y,ps.z])}
+      arUI();s.requestAnimationFrame(frame)});
+  }catch(e){$('ar').hidden=true;$('readysub').textContent='Could not start AR ('+String(e.message||e).replace(/\.$/,'')+'). It needs Chrome on Android with Google Play Services for AR.'}
+});
+$('exit').addEventListener('click',()=>S.session&&S.session.end());
+function newSweep(){S.meas=[];S.poses=[];S.result=null;S.buf=[[],[]];S.bufN=0;S.bufT=null;S.sweeping=true;S.t0=performance.now();
+  $('marker').hidden=true;$('edge').hidden=true;$('locate').hidden=false;$('more').hidden=true;$('fresh').hidden=true;
+  $('say').textContent='Wave the phone in a big figure of eight';$('sub').textContent='About a metre wide, tilting it left, right, up and down as you go. Keep the sound playing.'}
+$('fresh').addEventListener('click',newSweep);
+$('more').addEventListener('click',()=>{S.result=null;S.sweeping=true;$('marker').hidden=true;$('edge').hidden=true;$('locate').hidden=false;$('more').hidden=true;$('fresh').hidden=true;
+  $('say').textContent='Keep sweeping';$('sub').textContent='New windows are added to the earlier ones. Press Locate again when you are done.'});
+
+function addWindow(x0,x1,tc){
+  if(!S.poses.length)return;
+  let best=S.poses[S.poses.length-1];for(let i=S.poses.length-1;i>=0;i--){if(Math.abs(S.poses[i].t-tc)<Math.abs(best.t-tc))best=S.poses[i];if(S.poses[i].t<tc-200)break}
+  if(Math.abs(best.t-tc)>150)return;                        // no pose close enough in time
+  const cands=K.windowCandidates(x0,x1,S.fs,S.spacing,S.offset);
+  S.meas.push({pos:best.pos,axis:best.axis,cands});
+}
+function coverage(meas){
+  if(meas.length<2)return{width:0,tilt:0};
+  let lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9],m=[0,0,0];
+  for(const x of meas){for(let k=0;k<3;k++){lo[k]=Math.min(lo[k],x.pos[k]);hi[k]=Math.max(hi[k],x.pos[k])}m=K.add(m,x.axis)}
+  m=K.unit(m);let tilt=0;for(const x of meas){const d=Math.min(1,Math.max(-1,x.axis[0]*m[0]+x.axis[1]*m[1]+x.axis[2]*m[2]));tilt=Math.max(tilt,Math.acos(d))}
+  return{width:K.norm(K.sub(hi,lo)),tilt:2*tilt*180/Math.PI};
+}
+let lastUI=0;
+function arUI(){
+  const now=performance.now();if(now-lastUI<150)return;lastUI=now;
+  const cv=coverage(S.meas),secs=S.meas.length*S.win/S.fs;
+  const set=(id,v,goal,txt)=>{$(id).querySelector('b').style.width=Math.min(100,v/goal*100)+'%';$(id).classList.toggle('done',v>=goal);$('v'+id[1]).textContent=txt};
+  set('mw',cv.width,0.8,cv.width.toFixed(1)+' m');set('mt',cv.tilt,40,cv.tilt.toFixed(0)+'°');set('mn',secs,8,secs.toFixed(0)+' s');
+  $('lvl').textContent='Sound level '+S.level.toFixed(0)+' dB';
+  const ready=cv.width>=0.5&&cv.tilt>=25&&S.meas.length>=60;$('locate').disabled=!ready||!S.sweeping;
+  if(S.sweeping&&S.meas.length>20&&!ready){
+    if(cv.width<0.5){$('say').textContent='Wider';$('sub').textContent='Move the phone further left and right, and up and down.'}
+    else if(cv.tilt<25){$('say').textContent='Tilt the phone more';$('sub').textContent='Roll it sideways and tip it forward and back while you sweep.'}
+  }else if(S.sweeping&&ready){$('say').textContent='Good: press Locate';$('sub').textContent='Or keep sweeping a little longer for a tighter result.'}
+}
+$('locate').addEventListener('click',()=>{
+  S.sweeping=false;$('locate').disabled=true;$('say').textContent='Locating…';$('sub').textContent='';
+  setTimeout(()=>{
+    const meas=thin(S.meas,300),r=K.solve(meas,S.spacing);S.result=r;
+    $('locate').hidden=true;$('more').hidden=false;$('fresh').hidden=false;
+    if(!r){$('say').textContent='Not enough sound heard';$('sub').textContent='Make sure the sound keeps playing, then sweep more.';return}
+    $('say').textContent=verdict(r);$('sub').textContent=advice(r);
+    $('marker').hidden=false;
+  },30);
+});
+const thin=(m,n)=>m.length<=n?m:Array.from({length:n},(_,i)=>m[Math.floor(i*m.length/n)]);
+function verdict(r){if(r.ambiguity>0.8)return'Two places fit: sweep more, wider and with more tilt';if(r.distance>1.4)return'Direction found: walk towards the marker';if(r.spread>0.3)return'Found, roughly: sweep more for a tighter fix';return'Found'}
+function advice(r){if(r.ambiguity>0.8)return'Move the phone further left, right, up and down, and roll it as you go.';
+  if(r.distance>1.4)return'Beyond about 1.5 m, echoes blur the distance but the direction holds. From about 1 m away, press New sweep for the exact spot.';
+  return`Uncertainty about ±${Math.max(2,Math.round(r.spread*100))} cm. Walk round it: the marker stays on the spot.`}
+
+function placeMarker(view,cam){
+  const P=view.projectionMatrix,V=view.transform.inverse.matrix,x=[...S.result.point,1];
+  const v=[0,1,2,3].map(i=>V[i]*x[0]+V[4+i]*x[1]+V[8+i]*x[2]+V[12+i]);
+  const c=[0,1,2,3].map(i=>P[i]*v[0]+P[4+i]*v[1]+P[8+i]*v[2]+P[12+i]*v[3]);
+  const W=innerWidth,H=innerHeight,d=K.norm(K.sub(S.result.point,cam)),lab=d<1?Math.round(d*100)+' cm':d.toFixed(1)+' m';
+  if(c[3]>0){const sx=(c[0]/c[3]+1)/2*W,sy=(1-c[1]/c[3])/2*H;
+    if(sx>20&&sx<W-20&&sy>20&&sy<H-20){$('marker').hidden=false;$('edge').hidden=true;$('marker').style.left=sx+'px';$('marker').style.top=sy+'px';$('mlab').textContent=lab;return}}
+  // off screen: an arrow on the edge pointing the way to turn
+  const ang=Math.atan2(-(c[1]),c[0]*(c[3]<0?-1:1));const ex=W/2+Math.cos(ang)*(W/2-70),ey=H/2-Math.sin(ang)*(H/2-140);
+  $('marker').hidden=true;$('edge').hidden=false;$('edge').style.left=ex+'px';$('edge').style.top=ey+'px';
+  $('edge').textContent=(Math.cos(ang)>0.5?'→ ':Math.cos(ang)<-0.5?'← ':Math.sin(ang)>0?'↑ ':'↓ ')+lab;
+}
+
+// ---------- result views ----------
+function showResult(meas,r,truth,path){
+  show('result');
+  if(!r){$('rsay').textContent='Not enough sound heard';$('rsub').textContent='The sound must keep playing during the sweep.';return}
+  const e=truth?K.norm(K.sub(r.point,truth)):null;
+  $('rsay').textContent=truth?`Demo: found ${(e*100).toFixed(1)} cm from the sound`:verdict(r);
+  $('rsub').textContent=truth?'A simulated fan-like hiss 1.6 m in front of a 1 m sweep, with a floor echo, mic noise and 1 cm of tracking error. The same code runs on the real sweep.':advice(r)+' Seen from above and from the side of where you stood.';
+  $('rdist').textContent=r.distance.toFixed(2)+' m';$('rspread').textContent='±'+Math.max(2,Math.round(r.spread*100))+' cm';$('rn').textContent=r.used;
+  const pp=path||meas.map(m=>m.pos);draw($('top'),pp,r,truth,p=>[p[0],-p[2]]);draw($('side'),pp,r,truth,p=>[-p[2],p[1]]);
+}
+function draw(cv,path,r,truth,pr){
+  const w=cv.clientWidth,dp=devicePixelRatio||1;cv.width=w*dp;cv.height=w*dp;const g=cv.getContext('2d');g.setTransform(dp,0,0,dp,0,0);
+  const pts=path.map(pr).concat([pr(r.point)],truth?[pr(truth)]:[]);
+  let x0=Math.min(...pts.map(p=>p[0])),x1=Math.max(...pts.map(p=>p[0])),y0=Math.min(...pts.map(p=>p[1])),y1=Math.max(...pts.map(p=>p[1]));
+  const span=Math.max(x1-x0,y1-y0,0.5)*1.45,cx=(x0+x1)/2,cy=(y0+y1)/2,s=w/span,X=p=>[w/2+(p[0]-cx)*s,w/2-(p[1]-cy)*s];
+  g.strokeStyle='#263040';g.lineWidth=1;const step=span>4?1:0.5;
+  for(let v=Math.floor((cx-span/2)/step)*step;v<cx+span/2;v+=step){const a=X([v,0])[0];g.beginPath();g.moveTo(a,0);g.lineTo(a,w);g.stroke()}
+  for(let v=Math.floor((cy-span/2)/step)*step;v<cy+span/2;v+=step){const a=X([0,v])[1];g.beginPath();g.moveTo(0,a);g.lineTo(w,a);g.stroke()}
+  g.strokeStyle='#59b6ff';g.lineWidth=2;g.beginPath();path.forEach((m,i)=>{const[a,b]=X(pr(m));i?g.lineTo(a,b):g.moveTo(a,b)});g.stroke();
+  const[ex,ey]=X(pr(r.point));g.fillStyle='#ff8a4c44';g.beginPath();g.arc(ex,ey,Math.min(w/5,Math.max(6,r.spread*s)),0,7);g.fill();
+  g.fillStyle='#ff8a4c';g.beginPath();g.arc(ex,ey,6,0,7);g.fill();
+  if(truth){const[tx,ty]=X(pr(truth));g.strokeStyle='#eef2f6';g.lineWidth=2;g.beginPath();g.moveTo(tx-7,ty-7);g.lineTo(tx+7,ty+7);g.moveTo(tx+7,ty-7);g.lineTo(tx-7,ty+7);g.stroke()}
+  g.fillStyle='#9aa5b3';g.font='12px system-ui';g.fillText(step+' m grid',8,w-8);
+}
+$('again').addEventListener('click',()=>{if(S.demo){runDemo();return}show(S.ctx?'ready':'intro')});
+$('back').addEventListener('click',()=>{S.demo=null;show(S.ctx?'ready':'intro')});
+function runDemo(){
+  S.demo=(S.demo||0)+1;$('rsay').textContent='Simulating a sweep…';show('result');
+  setTimeout(()=>{const d=K.demoSweep({seed:S.demo*17+3}),r=K.solve(d.meas,d.spacing);showResult(d.meas,r,d.src,d.path);window.__sweepDemo={err:K.norm(K.sub(r.point,d.src)),r}},30);
+}
+$('demo').addEventListener('click',runDemo);
+}
+</script>
+</body>
+</html>
