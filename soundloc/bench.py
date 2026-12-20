@@ -224,6 +224,27 @@ def run_phone(n, rng, sounds_per_pose=(1, 2), ranges=(1.0, 2.0, 4.0)):
     return out
 
 
+def run_sweep(n, rng, kinds=("fan", "motor", "whine", "beeper"), distances=(1.0, 2.0, 3.0), windows=100):
+    """Sweep: one phone waved for about 10 s in front of a steady sound, AR-tracked to 1 cm
+    and 1 degree, reverberant living room (RT60 0.5 s), 20 dB SNR (see soundloc.sweep)."""
+    from .sweep import simulate_sweep
+    out = {}
+    for kind in kinds:
+        for d in distances:
+            errs, amb, ang = [], [], []
+            for _ in range(n):
+                e, r = simulate_sweep(kind, d, n_windows=windows, rng=rng)
+                errs.append(e)
+                amb.append(r["ambiguity"] > 0.8)
+                ang.append(r["direction_error_deg"])
+            e = np.asarray(errs)
+            out[f"{kind} {d:g}m"] = dict(median_m=float(np.median(e)), p90_m=float(np.percentile(e, 90)),
+                                         dir_median_deg=float(np.median(ang)), dir_p90_deg=float(np.percentile(ang, 90)),
+                                         within_10cm=float(np.mean(e < 0.10)), within_30cm=float(np.mean(e < 0.30)),
+                                         flagged_ambiguous=float(np.mean(amb)))
+    return out
+
+
 def run(quick=False, out="bench/results.json", seed=7):
     rng = np.random.default_rng(seed)
     n = 3 if quick else 8
@@ -254,6 +275,12 @@ def run(quick=False, out="bench/results.json", seed=7):
     print("\nphone only (2 mics + motion sensors):")
     for k, v in results["phone"].items():
         print(f"  {k:32s} median {v['median_deg']:.1f} deg  p90 {v['p90_deg']:.1f} deg  ambiguous {v['ambiguous'] * 100:.0f}%")
+    results["sweep"] = run_sweep(2 if quick else 6, rng)
+    print("\nsweep (one phone waved at a steady sound, AR-tracked):")
+    for k, v in results["sweep"].items():
+        print(f"  {k:12s} median {v['median_m'] * 100:6.1f} cm  p90 {v['p90_m'] * 100:6.1f} cm  "
+              f"<10cm {v['within_10cm'] * 100:4.0f}%  <30cm {v['within_30cm'] * 100:4.0f}%  direction {v['dir_median_deg']:.1f} deg  "
+              f"flagged {v['flagged_ambiguous'] * 100:.0f}%")
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_text(json.dumps(results, indent=2))
     return results
