@@ -205,3 +205,39 @@ def test_sweep_page_maths_in_node():
         pytest.skip("node not installed")
     root = Path(__file__).resolve().parent.parent
     subprocess.run([node, str(root / "tests" / "sweep_core_test.js")], check=True, cwd=root)
+
+
+# ---------------------------------------------------------------- one-mic sweep (Doppler)
+def test_sweep_mono_tracks_tones_and_refuses_noise():
+    from soundloc.sweep_mono import track_tones
+    rng = np.random.default_rng(0)
+    t = np.arange(3 * FS) / FS
+    x = np.sin(2 * np.pi * 1000.37 * t) + 0.5 * np.sin(2 * np.pi * 3000.1 * t + 1) + 0.01 * rng.standard_normal(len(t))
+    tr = track_tones(x, FS)
+    assert tr is not None and len(tr["peaks"]) == 2
+    assert abs(np.median(tr["f"][:, 0]) - 1000.37) < 0.02 and abs(np.median(tr["f"][:, 1]) - 3000.1) < 0.02
+    assert track_tones(rng.standard_normal(3 * FS), FS) is None          # broadband: nothing to follow
+
+
+def test_sweep_mono_free_field_doppler_recovers_point():
+    from soundloc.sweep import mic_points, sweep_path
+    from soundloc.sweep_mono import render_moving, solve_mono, track_tones
+    rng = np.random.default_rng(1)
+    src = np.array([0.8, 2.0, 1.0])
+    T = 6.0
+    te = np.arange(int(T * 400) + 1) / 400
+    pos, axes = sweep_path([0, 0, 1.3], [0.3, 2.0, 1.3], len(te), rng)
+    mic = mic_points(pos, axes, 0.15)[0]
+    y = render_moving(src[None], np.ones(1), [1800.0, 3600.0], [1.0, 0.4], [0.0, 1.0], te, mic, FS, int(T * FS))
+    y += 1e-3 * np.std(y) * rng.standard_normal(len(y))
+    r = solve_mono(track_tones(y, FS), te, pos, axes, n_boot=2)
+    assert np.linalg.norm(np.asarray(r["point"]) - src) < 0.05, r
+    assert r["score"] > 0.95 and abs(r["gain"] - 1) < 0.05
+
+
+def test_sweep_mono_reverberant_room():
+    from soundloc.sweep_mono import simulate_mono_sweep
+    e, r = simulate_mono_sweep("fan", 1.0, 3.0, rng=np.random.default_rng(3))
+    assert r["refused"] and np.isnan(e)
+    e, r = simulate_mono_sweep("whine", 1.0, 6.0, rng=np.random.default_rng(4))
+    assert r["direction_error_deg"] < 30, r
