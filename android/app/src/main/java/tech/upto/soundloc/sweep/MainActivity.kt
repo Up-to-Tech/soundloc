@@ -1,0 +1,383 @@
+package tech.upto.soundloc.sweep
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import android.os.Bundle
+import android.os.SystemClock
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import com.google.ar.core.ArCoreApk
+import com.google.ar.core.Config
+import com.google.ar.core.Session
+import com.google.ar.core.TrackingState
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
+    private enum class St { PERMS, CHECK, NOMIC, CAL, READY, SWEEP, SOLVING, RESULT }
+    private var st = St.PERMS
+
+    private lateinit var gl: GLSurfaceView
+    private lateinit var title: TextView
+    private lateinit var sub: TextView
+    private lateinit var meters: TextView
+    private lateinit var report: TextView
+    private lateinit var reportBox: ScrollView
+    private lateinit var bA: Button
+    private lateinit var bB: Button
+    private lateinit var bC: Button
+    private lateinit var marker: MarkerView
+    private val bg = BackgroundRenderer()
+
+    private var session: Session? = null
+    private var installRequested = false
+    private lateinit var audio: AudioCapture
+    private var choice: AudioCapture.Choice? = null
+    private var reportLines: List<String> = emptyList()
+
+    private var spacing = 0.15
+    private var offset = 0.0
+    private val calTaus = ArrayList<Double>()
+
+    private class Pose(val t: Long, val pos: DoubleArray, val axis: DoubleArray)
+    private val poses = ArrayList<Pose>()
+    private val meas = ArrayList<SweepMath.Meas>()
+    @Volatile private var result: SweepMath.Result? = null
+    @Volatile private var level = -120.0
+    @Volatile private var tracking = false
+    private var frameClockIsBoot: Boolean? = null
+    private var lastUi = 0L
+
+    private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
+
+    // ------------------------------------------------------------------ UI
+    override fun onCreate(s: Bundle?) {
+        super.onCreate(s)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        audio = AudioCapture(this).also { it.listener = this }
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(11, 15, 20)) }
+        gl = GLSurfaceView(this).apply {
+            preserveEGLContextOnPause = true; setEGLContextClientVersion(2)
+            setEGLConfigChooser(8, 8, 8, 8, 16, 0); setRenderer(this@MainActivity); renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        }
+        root.addView(gl, FrameLayout.LayoutParams(-1, -1))
+        marker = MarkerView(this).apply { visibility = View.GONE }
+        root.addView(marker, FrameLayout.LayoutParams(dp(160f).toInt(), dp(90f).toInt()))
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(18f).toInt(), dp(36f).toInt(), dp(18f).toInt(), dp(14f).toInt())
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.argb(220, 0, 0, 0), Color.argb(0, 0, 0, 0)))
+        }
+        title = text(24f, true); sub = text(16f, false); meters = text(14f, false)
+        top.addView(title); top.addView(sub); top.addView(meters)
+        report = text(13f, false).apply { typeface = Typeface.MONOSPACE }
+        reportBox = ScrollView(this).apply { addView(report); visibility = View.GONE }
+        top.addView(reportBox, LinearLayout.LayoutParams(-1, dp(320f).toInt()))
+        root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+        val bottom = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(dp(12f).toInt(), dp(12f).toInt(), dp(12f).toInt(), dp(36f).toInt())
+            background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(Color.argb(220, 0, 0, 0), Color.argb(0, 0, 0, 0)))
+        }
+        bA = button(true); bB = button(false); bC = button(false)
+        for (b in listOf(bA, bB, bC)) bottom.addView(b, LinearLayout.LayoutParams(0, dp(56f).toInt(), 1f).apply { setMargins(dp(4f).toInt(), 0, dp(4f).toInt(), 0) })
+        root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        setContentView(root)
+        val p = getSharedPreferences("sweep", MODE_PRIVATE)
+        spacing = p.getFloat("spacing", 0.15f).toDouble(); offset = p.getFloat("offset", 0f).toDouble()
+        show(St.PERMS)
+    }
+
+    private fun text(sp: Float, bold: Boolean) = TextView(this).apply {
+        setTextColor(Color.WHITE); textSize = sp; if (bold) setTypeface(typeface, Typeface.BOLD)
+        setShadowLayer(4f, 0f, 1f, Color.BLACK); setPadding(0, dp(4f).toInt(), 0, 0)
+    }
+
+    private fun button(primary: Boolean) = Button(this).apply {
+        isAllCaps = false; textSize = 16f
+        setTextColor(if (primary) Color.rgb(17, 17, 17) else Color.WHITE)
+        background = GradientDrawable().apply { cornerRadius = dp(12f); setColor(if (primary) Color.rgb(255, 138, 76) else Color.rgb(20, 27, 36)); setStroke(dp(1f).toInt(), Color.rgb(60, 72, 90)) }
+    }
+
+    private fun buttons(vararg b: Pair<String, (() -> Unit)?>) {
+        val all = listOf(bA, bB, bC)
+        for ((i, btn) in all.withIndex()) {
+            val d = b.getOrNull(i)
+            if (d == null) { btn.visibility = View.GONE; continue }
+            btn.visibility = View.VISIBLE; btn.text = d.first; btn.isEnabled = d.second != null
+            btn.alpha = if (d.second != null) 1f else 0.45f
+            btn.setOnClickListener { d.second?.invoke() }
+        }
+    }
+
+    private fun show(s: St) {
+        st = s
+        reportBox.visibility = if (s == St.CHECK || s == St.NOMIC) View.VISIBLE else View.GONE
+        audio.snapping = s == St.CAL
+        audio.sweeping = s == St.SWEEP
+        if (s != St.RESULT) marker.visibility = View.GONE
+        when (s) {
+            St.PERMS -> { title.text = "SoundLoc Sweep"; sub.text = "Finds a steady sound (a hum, a whine, a fan, a beeper) while you wave the phone. It needs the camera and the microphone."
+                meters.text = ""; buttons("Allow camera and microphone" to { askPerms() }) }
+            St.CHECK -> { title.text = "Checking the microphones"; sub.text = "Keep the phone still for a few seconds."; meters.text = ""; buttons() }
+            St.NOMIC -> { title.text = "No two separate microphones found"; sub.text = "This phone did not give the app its top and bottom mics as two channels. Share the report so the app can be adapted."
+                buttons("Share the report" to { share(reportLines.joinToString("\n")) }, "Check again" to { runCheck() }) }
+            St.CAL -> { calTaus.clear(); title.text = "Snap your fingers just above the top of the phone"
+                sub.text = "Hold it upright, about 10 cm away. Twice above, then twice below. This measures the two mics once."; meters.text = ""
+                buttons("Skip, assume 15 cm" to { spacing = 0.15; offset = 0.0; show(St.READY) }) }
+            St.READY -> { title.text = "Point the camera at the area"
+                sub.text = "Start the sound and keep it playing. Stand 1 to 2 m away, press Start sweep, then wave the phone in a big figure of eight, about a metre wide, tilting it as you go."
+                buttons("Start sweep" to { newSweep() }, "Measure mics again" to { show(St.CAL) }, "Mic report" to { show(St.CHECK); report.text = reportLines.joinToString("\n"); buttons("Back" to { show(St.READY) }, "Share" to { share(reportLines.joinToString("\n")) }); title.text = "Microphone report"; sub.text = "" }) }
+            St.SWEEP -> { title.text = "Wave the phone in a big figure of eight"; sub.text = "About a metre wide. Roll it sideways and tip it forward and back as you go."
+                buttons("Locate" to null, "Cancel" to { show(St.READY) }) }
+            St.SOLVING -> { title.text = "Locating…"; sub.text = ""; buttons() }
+            St.RESULT -> {}
+        }
+    }
+
+    private fun share(t: String) {
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, t) }, "Share"))
+    }
+
+    // ------------------------------------------------------------------ permissions and AR
+    private fun askPerms() = requestPermissions(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), 1)
+    private fun hasPerms() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) {
+        if (!hasPerms()) { sub.text = "Both are needed: the camera tracks where the phone is, the microphones hear the sound." }
+        else startAr()
+    }
+
+    override fun onResume() { super.onResume(); startAr() }
+
+    private var arRunning = false
+    private fun startAr() {
+        if (!hasPerms() || arRunning) return
+        if (session == null) {
+            try {
+                when (ArCoreApk.getInstance().requestInstall(this, !installRequested)) {
+                    ArCoreApk.InstallStatus.INSTALL_REQUESTED -> { installRequested = true; return }
+                    else -> {}
+                }
+                session = Session(this).also { s ->
+                    s.configure(Config(s).apply { updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE; focusMode = Config.FocusMode.AUTO; lightEstimationMode = Config.LightEstimationMode.DISABLED })
+                }
+            } catch (e: Exception) { title.text = "AR is not available"; sub.text = "ARCore could not start: ${e.message}"; return }
+        }
+        try { session?.resume() } catch (e: Exception) { sub.text = "Camera unavailable: ${e.message}"; return }
+        gl.onResume(); arRunning = true
+        if (st == St.PERMS) runCheck() else choice?.let { audio.start(it) }
+    }
+
+    override fun onPause() {
+        super.onPause(); arRunning = false; audio.stop(); gl.onPause(); session?.pause()
+    }
+
+    override fun onDestroy() { super.onDestroy(); session?.close(); session = null }
+
+    private fun runCheck() {
+        show(St.CHECK); report.text = ""
+        thread {
+            val (c, lines) = audio.check { line -> runOnUiThread { report.append(line + "\n") } }
+            reportLines = lines
+            runOnUiThread {
+                report.text = lines.joinToString("\n")
+                if (c == null) { show(St.NOMIC); return@runOnUiThread }
+                choice = c; audio.start(c)
+                val p = getSharedPreferences("sweep", MODE_PRIVATE)
+                if (p.getString("calFor", "") == "${c.sourceName}|${c.deviceName}") show(St.READY) else show(St.CAL)
+                sub.text = "Using ${c.sourceName}, ${c.deviceName}. " + sub.text
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ audio callbacks
+    override fun onLevel(db: Double) { level = db }
+
+    override fun onSnap(a: DoubleArray, b: DoubleArray, na: DoubleArray, nb: DoubleArray) {
+        val tau = SweepMath.snapTdoa(a, b, na, nb, audio.fs.toDouble())
+        runOnUiThread {
+            if (st != St.CAL) return@runOnUiThread
+            calTaus.add(tau)
+            when (calTaus.size) {
+                1 -> sub.text = "Once more above the top."
+                2 -> { title.text = "Now snap just below the bottom of the phone"; sub.text = "Twice, about 10 cm below it." }
+                3 -> sub.text = "Once more below the bottom."
+                else -> {
+                    val top = (calTaus[0] + calTaus[1]) / 2; val bot = (calTaus[2] + calTaus[3]) / 2
+                    val sp = SweepMath.C * (top - bot) / 2; val off = (top + bot) / 2
+                    if (abs(sp) < 0.04 || abs(sp) > 0.3) {
+                        calTaus.clear(); title.text = "That did not work, try again"
+                        sub.text = "Measured spacing ${"%.1f".format(sp * 100)} cm. Snap close to the edge, in line with the phone, starting above the top."
+                    } else {
+                        spacing = sp; offset = off
+                        val c = choice!!
+                        getSharedPreferences("sweep", MODE_PRIVATE).edit().putFloat("spacing", sp.toFloat()).putFloat("offset", off.toFloat())
+                            .putString("calFor", "${c.sourceName}|${c.deviceName}").apply()
+                        show(St.READY); sub.text = "Mics measured: ${"%.1f".format(abs(sp) * 100)} cm apart. " + sub.text
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onWindow(x0: DoubleArray, x1: DoubleArray, centreNanos: Long) {
+        val p: Pose = synchronized(poses) {
+            if (poses.isEmpty()) return
+            poses.minByOrNull { abs(it.t - centreNanos) }!!
+        }
+        if (abs(p.t - centreNanos) > 150_000_000L) return
+        val cands = SweepMath.windowCandidates(x0, x1, audio.fs.toDouble(), spacing, offset)
+        synchronized(meas) { meas.add(SweepMath.Meas(p.pos, p.axis, cands)) }
+    }
+
+    // ------------------------------------------------------------------ sweep
+    private fun newSweep() {
+        synchronized(meas) { meas.clear() }; synchronized(poses) { poses.clear() }; result = null
+        show(St.SWEEP)
+    }
+
+    private fun coverage(): Triple<Double, Double, Int> {
+        val m = synchronized(meas) { ArrayList(meas) }
+        if (m.size < 2) return Triple(0.0, 0.0, m.size)
+        val lo = doubleArrayOf(1e9, 1e9, 1e9); val hi = doubleArrayOf(-1e9, -1e9, -1e9); var mean = doubleArrayOf(0.0, 0.0, 0.0)
+        for (x in m) { for (k in 0..2) { lo[k] = min(lo[k], x.pos[k]); hi[k] = max(hi[k], x.pos[k]) }; mean = SweepMath.add(mean, x.axis) }
+        mean = SweepMath.unit(mean); var tilt = 0.0
+        for (x in m) tilt = max(tilt, acos((x.axis[0] * mean[0] + x.axis[1] * mean[1] + x.axis[2] * mean[2]).coerceIn(-1.0, 1.0)))
+        return Triple(SweepMath.norm(SweepMath.sub(hi, lo)), Math.toDegrees(2 * tilt), m.size)
+    }
+
+    private fun sweepUi() {
+        val (w, t, n) = coverage(); val secs = n * 4096.0 / audio.fs
+        fun bar(v: Double, goal: Double) = if (v >= goal) "✓" else "${(v / goal * 100).roundToInt()}%"
+        meters.text = "Width ${"%.1f".format(w)} m ${bar(w, 0.8)}   Tilt ${t.roundToInt()}° ${bar(t, 40.0)}   Listened ${secs.roundToInt()} s ${bar(secs, 8.0)}\n" +
+            "Sound level ${level.roundToInt()} dB" + if (!tracking) "   ·   tracking lost: move slowly, aim at something textured" else ""
+        val ready = w >= 0.5 && t >= 25 && n >= 60
+        if (n > 20 && !ready) {
+            if (w < 0.5) { title.text = "Wider"; sub.text = "Move the phone further left and right, and up and down." }
+            else if (t < 25) { title.text = "Tilt the phone more"; sub.text = "Roll it sideways and tip it forward and back while you sweep." }
+        } else if (ready) { title.text = "Good: press Locate"; sub.text = "Or keep sweeping a little longer for a tighter result." }
+        buttons("Locate" to (if (ready) ({ locate() }) else null), "Cancel" to { show(St.READY) })
+    }
+
+    private fun locate() {
+        show(St.SOLVING)
+        val m = synchronized(meas) { ArrayList(meas) }
+        val thin = if (m.size <= 300) m else List(300) { m[it * m.size / 300] }
+        thread {
+            val r = SweepMath.solve(thin, spacing)
+            runOnUiThread {
+                result = r; st = St.RESULT
+                if (r == null) { title.text = "Not enough sound heard"; sub.text = "Make sure the sound keeps playing, then sweep again." }
+                else {
+                    title.text = when { r.ambiguity > 0.8 -> "Two places fit: sweep again, wider and with more tilt"
+                        r.distance > 1.4 -> "Direction found: walk towards the marker"
+                        r.spread > 0.3 -> "Found, roughly: sweep again for a tighter fix"; else -> "Found" }
+                    sub.text = if (r.distance > 1.4) "Beyond about 1.5 m echoes blur the distance but the direction holds. From about 1 m away, press New sweep for the exact spot."
+                               else "Uncertainty about ±${max(2, (r.spread * 100).roundToInt())} cm. Walk round it: the marker stays on the spot."
+                }
+                meters.text = ""
+                val summary = { r?.let { "SoundLoc Sweep result: ${"%.2f".format(it.distance)} m from the sweep, ±${(it.spread * 100).roundToInt()} cm, ${it.used} windows, ambiguity ${"%.2f".format(it.ambiguity)}, mics ${"%.1f".format(abs(spacing) * 100)} cm, ${choice?.sourceName}" } ?: "" }
+                buttons("Sweep more" to { st = St.SWEEP; audio.sweeping = true; result = null; marker.visibility = View.GONE; title.text = "Keep sweeping"; sub.text = "New windows are added to the earlier ones." },
+                    "New sweep" to { newSweep() }, "Share" to { share(summary()) })
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ GL thread
+    override fun onSurfaceCreated(g: GL10?, c: EGLConfig?) {
+        GLES20.glClearColor(0.04f, 0.06f, 0.08f, 1f); bg.create()
+    }
+
+    private var vw = 1; private var vh = 1
+    override fun onSurfaceChanged(g: GL10?, w: Int, h: Int) {
+        vw = w; vh = h; GLES20.glViewport(0, 0, w, h); session?.setDisplayGeometry(0, w, h)
+    }
+
+    override fun onDrawFrame(g: GL10?) {
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        val s = session ?: return
+        try {
+            s.setCameraTextureName(bg.textureId)
+            val f = s.update(); bg.draw(f)
+            val cam = f.camera
+            tracking = cam.trackingState == TrackingState.TRACKING
+            if (tracking) {
+                val now = SystemClock.elapsedRealtimeNanos()
+                if (frameClockIsBoot == null && f.timestamp != 0L) frameClockIsBoot = abs(f.timestamp - now) < 1_000_000_000L
+                val t = if (frameClockIsBoot == true) f.timestamp else now
+                val cp = cam.pose; val sp = f.androidSensorPose
+                val ax = FloatArray(3); sp.rotateVector(floatArrayOf(0f, 1f, 0f), 0, ax, 0)   // the phone's long axis, bottom -> top
+                val pose = Pose(t, doubleArrayOf(cp.tx().toDouble(), cp.ty().toDouble(), cp.tz().toDouble()),
+                    doubleArrayOf(ax[0].toDouble(), ax[1].toDouble(), ax[2].toDouble()))
+                synchronized(poses) { poses.add(pose); if (poses.size > 3000) poses.subList(0, 1000).clear() }
+                result?.let { r -> project(cam, r, pose.pos) }
+            }
+            val nowMs = SystemClock.uptimeMillis()
+            if (nowMs - lastUi > 150) { lastUi = nowMs; runOnUiThread { if (st == St.SWEEP) sweepUi() } }
+        } catch (e: Exception) { }
+    }
+
+    private fun project(cam: com.google.ar.core.Camera, r: SweepMath.Result, at: DoubleArray) {
+        val proj = FloatArray(16); val view = FloatArray(16); val vp = FloatArray(16)
+        cam.getProjectionMatrix(proj, 0, 0.05f, 100f); cam.getViewMatrix(view, 0); Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
+        val x = floatArrayOf(r.point[0].toFloat(), r.point[1].toFloat(), r.point[2].toFloat(), 1f); val c = FloatArray(4)
+        Matrix.multiplyMV(c, 0, vp, 0, x, 0)
+        val d = SweepMath.norm(SweepMath.sub(r.point, at))
+        val lab = if (d < 1) "${(d * 100).roundToInt()} cm" else "%.1f m".format(d)
+        val onScreen = c[3] > 0 && abs(c[0] / c[3]) < 0.95 && abs(c[1] / c[3]) < 0.95
+        val sx: Float; val sy: Float; val arrow: String
+        if (onScreen) { sx = (c[0] / c[3] + 1) / 2 * vw; sy = (1 - c[1] / c[3]) / 2 * vh; arrow = "" }
+        else {
+            val dx = if (c[3] < 0) -c[0] else c[0]; val dy = if (c[3] < 0) -c[1] else c[1]
+            val a = Math.atan2(dy.toDouble(), dx.toDouble())
+            sx = (vw / 2 + Math.cos(a) * (vw / 2 - dp(80f))).toFloat(); sy = (vh / 2 - Math.sin(a) * (vh / 2 - dp(160f))).toFloat()
+            arrow = when { Math.cos(a) > 0.5 -> "→ "; Math.cos(a) < -0.5 -> "← "; Math.sin(a) > 0 -> "↑ "; else -> "↓ " }
+        }
+        runOnUiThread {
+            if (st != St.RESULT) return@runOnUiThread
+            marker.set(arrow + lab, onScreen); marker.visibility = View.VISIBLE
+            marker.translationX = sx - marker.width / 2f; marker.translationY = sy - 70f
+        }
+    }
+}
+
+/** The orange ring and its distance label, or an edge arrow when the sound is off screen. */
+class MarkerView(c: Context) : View(c) {
+    private var label = ""; private var ring = true
+    private val pr = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 8f; color = Color.rgb(255, 138, 76) }
+    private val pf = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(90, 255, 138, 76) }
+    private val pt = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 44f; typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER }
+    private val pb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(190, 0, 0, 0) }
+    fun set(l: String, r: Boolean) { if (l != label || r != ring) { label = l; ring = r; invalidate() } }
+    override fun onDraw(c: Canvas) {
+        val cx = width / 2f
+        if (ring) { c.drawCircle(cx, 70f, 44f, pf); c.drawCircle(cx, 70f, 44f, pr) }
+        val tw = pt.measureText(label) / 2 + 18
+        val ty = if (ring) 170f else 90f
+        c.drawRoundRect(cx - tw, ty - 46, cx + tw, ty + 14, 16f, 16f, pb); c.drawText(label, cx, ty, pt)
+    }
+}
