@@ -130,6 +130,9 @@ afar it shows the direction, and a second sweep from about 1 m gives the spot.
 * Needs Chrome on an Android phone with ARCore (Google Play Services for AR) that delivers
   both mics as stereo. iPhones have no WebXR in Safari and give one mic: they get the demo only.
 * Calibration is the phone finder's: snap twice above and twice below the phone, once.
+* If Chrome gives the page one channel, **Check the mics** tries every input and setting the
+  phone offers (one second each), keeps the first that gives two separate channels, and can
+  copy a report. Tested in headless Chromium with `node tests/sweep_miccheck_e2e.js`.
 * It has not been tried on real phones yet. The phone's body, the browser's audio processing and
   the time between audio and camera frames will add error.
 * Test without a phone: `node tests/sweep_core_test.js` (the maths) and
