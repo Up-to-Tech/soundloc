@@ -245,6 +245,43 @@ def run_sweep(n, rng, kinds=("fan", "motor", "whine", "beeper"), distances=(1.0,
     return out
 
 
+def run_sweep_mono(n, rng, kinds=("fan", "motor", "whine", "beeper"), distances=(1.0, 2.0, 3.0),
+                   speeds=(12.0, 6.0), **kw):
+    """One-mic sweep (Doppler of the waved phone, see soundloc.sweep_mono): one figure of eight
+    of about 1 m x 0.5 m in ``speeds`` seconds, AR-tracked (1 cm / 1 degree drift, 1 mm jitter),
+    the person facing up to 30 degrees off the source, living room RT60 0.5 s, 20 dB SNR.
+    Errors are over the runs that gave an answer; 'refused' is the share that gave none
+    (broadband sounds).  aim_median_deg is the error of just trusting where the camera
+    pointed, the bar the direction has to beat."""
+    from .sweep_mono import simulate_mono_sweep
+    out = {}
+    for kind in kinds:
+        for T in speeds:
+            for d in distances:
+                errs, ang, aim, amb, score, ref = [], [], [], [], [], []
+                for _ in range(n):
+                    e, r = simulate_mono_sweep(kind, d, T, rng=rng, **kw)
+                    ref.append(bool(r.get("refused")))
+                    aim.append(r["aim_error_deg"])
+                    if r.get("refused"):
+                        continue
+                    errs.append(e)
+                    ang.append(r["direction_error_deg"])
+                    amb.append(r["ambiguity"] > 0.8)
+                    score.append(r["score"])
+                key = f"{kind} {d:g}m {T:g}s"
+                if not errs:
+                    out[key] = dict(refused=float(np.mean(ref)), aim_median_deg=float(np.median(aim)))
+                    continue
+                e = np.asarray(errs)
+                out[key] = dict(median_m=float(np.median(e)), p90_m=float(np.percentile(e, 90)),
+                                dir_median_deg=float(np.median(ang)), dir_p90_deg=float(np.percentile(ang, 90)),
+                                within_30cm=float(np.mean(e < 0.30)), within_50cm=float(np.mean(e < 0.50)),
+                                aim_median_deg=float(np.median(aim)), score_median=float(np.median(score)),
+                                flagged_ambiguous=float(np.mean(amb)), refused=float(np.mean(ref)))
+    return out
+
+
 def run(quick=False, out="bench/results.json", seed=7):
     rng = np.random.default_rng(seed)
     n = 3 if quick else 8
