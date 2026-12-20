@@ -82,9 +82,14 @@ a{color:var(--cool)}
 </section>
 
 <section id="ready" class="card" hidden>
-<h2>Make the sound happen, then start the sweep</h2>
+<h2 id="readyh">Make the sound happen, then start the sweep</h2>
 <p class="sub" id="readysub">Stand one to three metres from the area. The sound must keep playing during the whole sweep.</p>
 <div class="row"><button class="go" id="arstart" type="button">Start the AR sweep</button><button id="recal" type="button">Measure mics again</button></div>
+<div id="mic" class="card" hidden>
+<p id="micsay">Tap Check the mics. It tries every microphone and setting this phone offers, about one second each, and keeps the first one that gives two separate channels.</p>
+<div class="row"><button class="go" id="miccheck" type="button">Check the mics</button><button id="miccopy" type="button" hidden>Copy the report</button></div>
+<ol class="steps" id="microws"></ol>
+</div>
 </section>
 
 <section id="result" class="card" hidden>
@@ -150,16 +155,20 @@ let arOK=false;
 // ---------- audio ----------
 const worklet=`class P extends AudioWorkletProcessor{process(i){const x=i[0];if(!x||!x[0])return true;
 this.port.postMessage([x[0].slice(),(x[1]||x[0]).slice(),!!x[1],currentTime]);return true}}registerProcessor('p',P)`;
+const BASE={channelCount:{ideal:2},echoCancellation:false,noiseSuppression:false,autoGainControl:false};
+let MIC=null;try{MIC=JSON.parse(localStorage.getItem('soundloc-sweep-mic')||'null')}catch(e){}
 async function startAudio(){
-  let stream;
-  try{stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:{ideal:2},echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}
-  catch(e){$('st').textContent='microphone refused';return false}
+  let stream;diff=0;seen=0;e0=0;e1=0;S.stereo=null;
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:MIC||BASE})}
+  catch(e){if(MIC){MIC=null;return startAudio()}$('st').textContent='microphone refused';return false}
+  S.stream=stream;
   S.ctx=new AudioContext();S.fs=S.ctx.sampleRate;S.N=Math.round(2*S.fs);S.ring=[new Float32Array(S.N),new Float32Array(S.N)];
   await S.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet],{type:'text/javascript'})));
   const src=S.ctx.createMediaStreamSource(stream),node=new AudioWorkletNode(S.ctx,'p',{channelCount:2,channelCountMode:'explicit',channelInterpretation:'discrete'});
   src.connect(node);node.port.onmessage=e=>onBlock(e.data);
   $('st').textContent='listening';return true;
 }
+function stopAudio(){try{S.stream&&S.stream.getTracks().forEach(t=>t.stop())}catch(e){}try{S.ctx&&S.ctx.close()}catch(e){}S.ctx=null;S.stream=null}
 let diff=0,seen=0,e0=0,e1=0;
 function onBlock([a,b,two,t]){
   const n=a.length,fs=S.fs;
@@ -167,7 +176,8 @@ function onBlock([a,b,two,t]){
   for(let i=0;i<n;i++){const k=(S.w+i)%S.N;S.ring[0][k]=a[i];S.ring[1][k]=b[i];if(two&&seen<fs*2){diff=Math.max(diff,Math.abs(a[i]-b[i]));e0+=a[i]*a[i];e1+=b[i]*b[i]}}
   S.w+=n;seen+=n;
   if(seen>=fs*2&&S.stereo===null){S.stereo=diff>1e-5&&Math.min(e0,e1)>0.01*Math.max(e0,e1)&&e1>1e-12;
-    if(!S.stereo){$('st').textContent='one mic channel only';$('readysub').textContent='This browser gives only one mic channel, so Sweep cannot measure directions here. It needs Chrome on Android with stereo mics. You can still try the demo.';$('arstart').disabled=true;if(!$('cal').hidden)show('ready')}}
+    if(!S.stereo){$('st').textContent='one mic only';$('readysub').textContent='Your phone gave this page only one microphone. Sweep needs two, top and bottom, so the sweep is blocked for now. Tap Check the mics below.';$('arstart').disabled=true;$('mic').hidden=false;$('readyh').textContent='First, find two microphones';if(!$('cal').hidden)show('ready')}
+    else{$('st').textContent='listening, 2 mics';$('arstart').disabled=false;$('readyh').textContent='Make the sound happen, then start the sweep';$('readysub').textContent='Stand one to three metres from the area. The sound must keep playing during the whole sweep.'}}
   // level
   let e=0;for(let i=0;i<n;i++)e+=a[i]*a[i]+b[i]*b[i];S.level=0.9*S.level+0.1*10*Math.log10(e/(2*n)+1e-14);
   if(!$('cal').hidden)snapDetect(n);
@@ -208,6 +218,44 @@ function showCal(){S.calTaus=[];$('calsay').textContent='Snap your fingers just 
 $('calskip').addEventListener('click',()=>{S.spacing=0.15;S.offset=0;show('ready')});
 $('recal').addEventListener('click',showCal);
 $('start').addEventListener('click',async()=>{if(!S.ctx&&!(await startAudio()))return;try{await navigator.wakeLock?.request('screen')}catch(e){}if(S.cal)show('ready');else showCal()});
+
+// ---------- mic check: find a device and setting that give two channels ----------
+async function measure(stream,sec){
+  const ac=new AudioContext();await ac.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet],{type:'text/javascript'})));
+  const src=ac.createMediaStreamSource(stream),node=new AudioWorkletNode(ac,'p',{channelCount:2,channelCountMode:'explicit',channelInterpretation:'discrete'});
+  let a0=0,a1=0,d=0,n=0,two=false;
+  await new Promise(res=>{node.port.onmessage=e=>{const[a,b,t]=e.data;two=two||t;for(let i=0;i<a.length;i++){a0+=a[i]*a[i];a1+=b[i]*b[i];d+=(a[i]-b[i])**2}n+=a.length;if(n>=ac.sampleRate*sec)res()};src.connect(node);setTimeout(res,sec*1000+1500)});
+  ac.close();
+  const stereo=two&&a1>1e-12&&a0>1e-12&&Math.min(a0,a1)>0.01*Math.max(a0,a1)&&d>1e-4*(a0+a1);
+  return{stereo,two,ratio:a0&&a1?10*Math.log10(a0/a1):null,diff:a0+a1?d/(a0+a1):0};
+}
+const report=[];
+$('miccheck').addEventListener('click',async()=>{
+  $('miccheck').disabled=true;$('microws').innerHTML='';report.length=0;$('micsay').textContent='Checking… keep the phone still and the room as it is.';
+  stopAudio();
+  const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');
+  const targets=devs.length?devs:[{deviceId:'',label:''}];
+  const modes=[['no processing, exactly 2 channels',{channelCount:{exact:2},echoCancellation:false,noiseSuppression:false,autoGainControl:false}],
+    ['no processing',BASE],['phone defaults',{channelCount:{ideal:2}}]];
+  let best=null;
+  for(const[k,d]of targets.entries())for(const[name,m]of modes){
+    const c={...m};if(d.deviceId)c.deviceId={exact:d.deviceId};
+    const label=(d.label||('microphone '+(k+1)))+', '+name;let line;
+    try{const st=await navigator.mediaDevices.getUserMedia({audio:c}),set=st.getAudioTracks()[0].getSettings(),r=await measure(st,1);st.getTracks().forEach(t=>t.stop());
+      line=`${label}: ${r.stereo?'two separate channels ✓':r.two?'two channels, but identical':'one channel'} (reported ${set.channelCount??'?'} ch, ${set.sampleRate??'?'} Hz${r.ratio==null?'':`, level gap ${r.ratio.toFixed(1)} dB`})`;
+      if(r.stereo&&!best)best={c,label}}
+    catch(e){line=`${label}: refused (${e.name})`}
+    report.push(line);const li=document.createElement('li');li.textContent=line;$('microws').append(li);
+    if(best)break;
+  }
+  $('miccopy').hidden=false;$('miccheck').disabled=false;
+  if(best){MIC=best.c;try{localStorage.setItem('soundloc-sweep-mic',JSON.stringify(MIC))}catch(e){}
+    $('micsay').textContent=`Found: ${best.label}. Sweep will use it. Measure the mics again with the finger snaps, then start the sweep.`;
+    await startAudio();showCal()}
+  else{$('micsay').textContent=`None of the ${report.length} tests gave two separate channels: on this phone, Chrome passes only one microphone to web pages. Sweep cannot run here as it is. Copy the report and send it, so a one-mic mode can be tuned for this phone.`;await startAudio()}
+});
+$('miccopy').addEventListener('click',async()=>{const t=['SoundLoc Sweep mic check',navigator.userAgent,...report].join('\n');
+  try{await navigator.clipboard.writeText(t);$('miccopy').textContent='Copied'}catch(e){$('miccopy').textContent='Copy failed: take a screenshot'}});
 
 // ---------- AR session ----------
 function deviceTop(){const a=((screen.orientation&&screen.orientation.angle)||window.orientation||0)*Math.PI/180;return[-Math.sin(a),Math.cos(a),0]}
