@@ -8,9 +8,11 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTimestamp
 import android.media.MediaRecorder
+import android.media.MicrophoneInfo
 import android.os.Build
 import kotlin.math.log10
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -20,18 +22,50 @@ import kotlin.math.roundToInt
  * two separate channels; [start] then streams it, with every sample timed on the boot clock
  * (the clock ARCore camera frames use on most phones).
  */
+const val SPEC_BANDS = 48
+
 class AudioCapture(private val ctx: Context) {
-    val fs = 48000
-    data class Choice(val source: Int, val sourceName: String, val device: AudioDeviceInfo?, val deviceName: String)
+    @Volatile var fs = 48000
+    data class Choice(val source: Int, val sourceName: String, val device: AudioDeviceInfo?, val deviceName: String, val rate: Int = 48000)
 
     interface Listener {
         fun onWindow(x0: DoubleArray, x1: DoubleArray, centreNanos: Long)
-        fun onSnap(a: DoubleArray, b: DoubleArray, na: DoubleArray, nb: DoubleArray)
+        /** A short sound (snap, click, knock, scratch): gated windows and the time of its onset. */
+        fun onSnap(a: DoubleArray, b: DoubleArray, na: DoubleArray, nb: DoubleArray, onsetNanos: Long)
         fun onLevel(db: Double)
+        /** Level in [SPEC_BANDS] log-spaced bands from 100 Hz to fs/2, dB. */
+        fun onSpectrum(db: FloatArray, fs: Int)
+    }
+
+    /** Mic of channel 1 minus mic of channel 0, device frame (x right, y up, z out of the screen), metres; null if unknown. */
+    @Volatile var pairVector: DoubleArray? = null
+    @Volatile var activeReport: List<String> = emptyList()
+
+    /** Which physical mic feeds each channel, from AudioRecord.getActiveMicrophones (Android 9+). */
+    private fun activeInfo(r: AudioRecord): Pair<List<String>, DoubleArray?> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return Pair(listOf("active microphones: needs Android 9"), null)
+        return try {
+            val lines = ArrayList<String>(); val pos = HashMap<Int, DoubleArray>()
+            for (m in r.activeMicrophones) {
+                val p = m.position
+                val known = p != MicrophoneInfo.POSITION_UNKNOWN && listOf(p.x, p.y, p.z).all { it.isFinite() && it > -0.5f && it < 0.5f }
+                for (cm in m.channelMapping) {
+                    val direct = cm.second == MicrophoneInfo.CHANNEL_MAPPING_DIRECT
+                    lines.add("channel ${cm.first}: mic ${m.id} '${m.description}', ${if (direct) "direct" else "processed"}, " +
+                        if (known) "at x ${"%.3f".format(p.x)} y ${"%.3f".format(p.y)} z ${"%.3f".format(p.z)} m" else "position unknown")
+                    if (known && direct && !pos.containsKey(cm.first)) pos[cm.first] = doubleArrayOf(p.x.toDouble(), p.y.toDouble(), p.z.toDouble())
+                }
+            }
+            val a = pos[0]; val b = pos[1]
+            val d = if (a != null && b != null) SweepMath.sub(b, a) else null
+            Pair(lines.ifEmpty { listOf("active microphones: none reported") }, if (d != null && SweepMath.norm(d) in 0.03..0.4) d else null)
+        } catch (e: Exception) { Pair(listOf("active microphones unavailable: ${e.message}"), null) }
     }
 
     @Volatile var sweeping = false
     @Volatile var snapping = false
+    /** Detect short sounds during a sweep too (clicks, knocks, scratches). */
+    @Volatile var events = false
     var listener: Listener? = null
     private var thread: Thread? = null
     @Volatile private var running = false
@@ -67,13 +101,15 @@ class AudioCapture(private val ctx: Context) {
 
     @SuppressLint("MissingPermission")
     private fun open(choice: Choice): AudioRecord? {
-        val min = AudioRecord.getMinBufferSize(fs, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_FLOAT)
+        val rate = choice.rate
+        val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_FLOAT)
         if (min <= 0) return null
         return try {
             val r = AudioRecord.Builder().setAudioSource(choice.source)
-                .setAudioFormat(AudioFormat.Builder().setSampleRate(fs).setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
                     .setEncoding(AudioFormat.ENCODING_PCM_FLOAT).build())
-                .setBufferSizeInBytes(max(min, fs * 2 * 4 / 4)).build()
+                .setBufferSizeInBytes(max(min, rate * 2 * 4 / 4)).build()
+            if (r.sampleRate != rate) { r.release(); return null }
             if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); return null }
             if (choice.device != null) r.preferredDevice = choice.device
             r
@@ -98,6 +134,7 @@ class AudioCapture(private val ctx: Context) {
                 while (got < buf.size && System.currentTimeMillis() - t0 < 2500) {
                     val k = r.read(buf, got, buf.size - got, AudioRecord.READ_BLOCKING); if (k <= 0) break; got += k
                 }
+                if (got > 0) report.addAll(activeInfo(r).first.map { "    $it" })
                 r.stop()
             } catch (e: Exception) { }
             r.release()
@@ -108,14 +145,44 @@ class AudioCapture(private val ctx: Context) {
             val gap = if (e0 > 0 && e1 > 0) "%.1f dB".format(10 * log10(e0 / e1)) else "-"
             report.add("$name, $dn: ${if (ok) "two separate channels ✓" else "one channel"} (level gap $gap)")
             progress(report.last())
-            if (ok) return Pair(choice, report)
+            if (ok) {
+                val hi = tryHigh(choice, report); progress(report.last())
+                return Pair(hi ?: choice, report)
+            }
         }
         return Pair(null, report)
     }
 
+    /** Can this source record two channels at 96 kHz?  Reports how much sound there is above 22 kHz. */
+    @SuppressLint("MissingPermission")
+    private fun tryHigh(c: Choice, report: MutableList<String>): Choice? {
+        val hc = c.copy(rate = 96000); val r = open(hc)
+        if (r == null) { report.add("96 kHz (ultrasound): not available, so 48 kHz, up to 24 kHz"); return null }
+        val n = 96000; val buf = FloatArray(2 * n); var got = 0
+        try {
+            r.startRecording(); val t0 = System.currentTimeMillis()
+            while (got < buf.size && System.currentTimeMillis() - t0 < 2500) { val k = r.read(buf, got, buf.size - got, AudioRecord.READ_BLOCKING); if (k <= 0) break; got += k }
+            r.stop()
+        } catch (e: Exception) { }
+        r.release()
+        val fr = got / 2
+        if (fr < 16384) { report.add("96 kHz (ultrasound): no data, so 48 kHz"); return null }
+        val a = FloatArray(fr) { buf[2 * it] }; val b = FloatArray(fr) { buf[2 * it + 1] }
+        if (!SweepMath.isStereo(a.copyOfRange(fr / 10, fr), b.copyOfRange(fr / 10, fr))) { report.add("96 kHz (ultrasound): one channel only, so 48 kHz"); return null }
+        val m = 8192; val re = DoubleArray(m) { a[fr - m + it].toDouble() * (0.5 - 0.5 * Math.cos(2 * Math.PI * it / (m - 1))) }; val im = DoubleArray(m)
+        SweepMath.fft(re, im, false)
+        fun band(f0: Double, f1: Double): Double { var e = 0.0; var k = 0; for (f in (f0 / 96000 * m).toInt()..(f1 / 96000 * m).toInt()) { e += re[f] * re[f] + im[f] * im[f]; k++ }; return e / max(1, k) }
+        val ultra = 10 * log10(band(25000.0, 40000.0) + 1e-20) - 10 * log10(band(16000.0, 19000.0) + 1e-20)
+        report.add("96 kHz (ultrasound): two channels ✓, room sound at 25-40 kHz is ${"%.0f".format(ultra)} dB vs 16-19 kHz " +
+            if (ultra < -40) "(the mics or the system probably filter out ultrasound)" else "(ultrasound seems to pass)")
+        return hc
+    }
+
     /** Stream [choice]; windows of [win] frames go to the listener while [sweeping]. */
-    fun start(choice: Choice, win: Int = 4096) {
-        stop()
+    fun start(choice: Choice) {
+        stop(); pairVector = null; activeReport = emptyList()
+        fs = choice.rate
+        val win = 4096 * fs / 48000                      // about 85 ms at any rate
         val r = open(choice) ?: return
         running = true
         thread = Thread {
@@ -126,7 +193,10 @@ class AudioCapture(private val ctx: Context) {
             val wb0 = DoubleArray(win); val wb1 = DoubleArray(win); var wn = 0; var wStart = 0L
             var floor = Double.NaN; var last = -fs.toLong(); val pending = ArrayList<Long>()
             var level = -120.0
+            val sm = 4096; val sbuf = DoubleArray(sm); var sn = 0; var lastSpec = 0L
+            val edges = DoubleArray(SPEC_BANDS + 1) { 100.0 * Math.pow((fs / 2.0) / 100.0, it.toDouble() / SPEC_BANDS) }
             r.startRecording()
+            activeInfo(r).let { (lines, d) -> activeReport = lines; pairVector = d }
             while (running) {
                 val k = r.read(buf, 0, buf.size, AudioRecord.READ_BLOCKING); if (k <= 0) continue
                 val n = k / 2
@@ -147,8 +217,26 @@ class AudioCapture(private val ctx: Context) {
                     } else wn = 0
                 }
                 level = 0.8 * level + 0.2 * 10 * log10(e / (2 * n) + 1e-14); listener?.onLevel(level)
+                // live spectrum for "pick the sound", about 8 times a second
+                for (i in 0 until n) { if (sn < sm) sbuf[sn++] = (buf[2 * i] + buf[2 * i + 1]).toDouble() }
+                if (sn == sm) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastSpec > 120) {
+                        lastSpec = now
+                        val re = DoubleArray(sm) { sbuf[it] * (0.5 - 0.5 * Math.cos(2 * Math.PI * it / (sm - 1))) }; val im = DoubleArray(sm)
+                        SweepMath.fft(re, im, false)
+                        val out = FloatArray(SPEC_BANDS)
+                        for (bnd in 0 until SPEC_BANDS) {
+                            val k0 = max(1, (edges[bnd] / fs * sm).toInt()); val k1 = max(k0, (edges[bnd + 1] / fs * sm).toInt())
+                            var en = 0.0; for (k in k0..min(k1, sm / 2 - 1)) en += re[k] * re[k] + im[k] * im[k]
+                            out[bnd] = (10 * log10(en / (k1 - k0 + 1) + 1e-20)).toFloat()
+                        }
+                        listener?.onSpectrum(out, fs)
+                    }
+                    sn = 0
+                }
                 // onset detector on 5 ms frames of the high-passed sum, for finger snaps
-                if (snapping) {
+                if (snapping || events) {
                     val fr = (0.005 * fs).roundToInt(); var s = w
                     while (s + fr <= w + n) {
                         var en = 0.0
@@ -169,7 +257,9 @@ class AudioCapture(private val ctx: Context) {
                     fun get(ring: FloatArray, a: Long, b: Long) = DoubleArray((b - a).toInt()) { ring[(((a + it) % ringN + ringN) % ringN).toInt()].toDouble() }
                     val a = o - (0.01 * fs).toLong(); val b = o + post
                     val na = a - (0.3 * fs).toLong(); val nb = a - (0.02 * fs).toLong()
-                    if (na > 0) listener?.onSnap(get(ring0, a, b), get(ring1, a, b), get(ring0, na, nb), get(ring1, na, nb))
+                    val nanos = if (tsFrame >= 0) tsNanos + ((o - tsFrame) * 1e9 / fs).toLong()
+                                else android.os.SystemClock.elapsedRealtimeNanos() - ((w - o) * 1e9 / fs).toLong()
+                    if (na > 0) listener?.onSnap(get(ring0, a, b), get(ring1, a, b), get(ring0, na, nb), get(ring1, na, nb), nanos)
                 }
             }
             try { r.stop() } catch (e: Exception) { }

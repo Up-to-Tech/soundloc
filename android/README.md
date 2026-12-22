@@ -25,6 +25,27 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.2
+
+- **Which mic is which.** The first test put the sound on the opposite side: the app had the
+  two mics the wrong way round. It now reads which physical mic feeds each channel and where it
+  sits (`AudioRecord.getActiveMicrophones`), uses the real direction between them (also for a
+  pair that is not along the long axis), and checks it against the finger snaps; if they
+  disagree it trusts the snaps. Without mic positions the snaps can no longer be skipped.
+- **Pick the sound.** A live spectrum strip: tap the band of the sound you hunt, and only that
+  band is used (long-press for all). In a test with a louder noise elsewhere, the error went
+  from 7 m to 1 cm.
+- **Clean moments count more.** Each window is weighted by its coherence between the two mics,
+  so moments dominated by echoes count less.
+- **Clicks, knocks, scratches.** Short sounds heard during a sweep are timed on their first
+  arrival, before any echo, and added as extra cones.
+- **Ultrasound.** The mic check tries 96 kHz and reports whether sound above 22 kHz gets
+  through; if it does, a band above 20 kHz can be picked (air and gas leaks).
+- **Follow.** After Locate, Follow keeps listening and refines the marker every second from the
+  last ~6 s while you walk in.
+- **Share** now includes the mic geometry used, the calibration and the active mics, so a wrong
+  result can be traced.
+
 Audio samples are timed on the boot clock (`AudioTimestamp.TIMEBASE_BOOTTIME`); camera
 frames use ARCore's timestamp when it is on the same clock, else the time of the update.
 
@@ -36,6 +57,6 @@ cd android
 ./gradlew testDebugUnitTest assembleDebug     # APK in app/build/outputs/apk/debug/
 ```
 
-`SweepMathTest` simulates a sweep and checks the source is found within 5 cm. The app is
+`SweepMathTest` simulates sweeps: plain and tilted mic pairs (median under 5 cm over 5 draws), swapped channels (must land on the wrong side), a louder second sound (picked band within 8 cm), a click's timing and follow mode. The app is
 signed with `sweep-test.keystore` (a test key, password `soundloc`, not secret) so each build
 installs over the last one. It has not yet been run on a real phone.

@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -51,6 +52,10 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private lateinit var bB: Button
     private lateinit var bC: Button
     private lateinit var marker: MarkerView
+    private lateinit var spectrum: SpectrumView
+    private var bandLo = 200.0
+    private var bandHi = 8000.0
+    @Volatile private var following = false
     private val bg = BackgroundRenderer()
 
     private var session: Session? = null
@@ -61,6 +66,11 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
 
     private var spacing = 0.15
     private var offset = 0.0
+    // Direction from the channel-0 mic to the channel-1 mic in the device frame, and where it came from.
+    private var axisDevice = doubleArrayOf(0.0, 1.0, 0.0)
+    private var geometry = "assumed: channel 0 bottom, channel 1 top"
+    private var calibrated = false
+    private var posVector: DoubleArray? = null
     private val calTaus = ArrayList<Double>()
 
     private class Pose(val t: Long, val pos: DoubleArray, val axis: DoubleArray)
@@ -103,10 +113,16 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         }
         bA = button(true); bB = button(false); bC = button(false)
         for (b in listOf(bA, bB, bC)) bottom.addView(b, LinearLayout.LayoutParams(0, dp(56f).toInt(), 1f).apply { setMargins(dp(4f).toInt(), 0, dp(4f).toInt(), 0) })
-        root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        val bottomBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        spectrum = SpectrumView(this) { lo, hi -> bandLo = lo; bandHi = hi; spectrum.label = bandText() }.apply { visibility = View.GONE; label = "All sounds, 0.2–8 kHz · tap a band to focus on one sound" }
+        bottomBox.addView(spectrum, LinearLayout.LayoutParams(-1, dp(96f).toInt()).apply { setMargins(dp(12f).toInt(), 0, dp(12f).toInt(), 0) })
+        bottomBox.addView(bottom)
+        root.addView(bottomBox, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
         val p = getSharedPreferences("sweep", MODE_PRIVATE)
         spacing = p.getFloat("spacing", 0.15f).toDouble(); offset = p.getFloat("offset", 0f).toDouble()
+        calibrated = p.getBoolean("calibrated", false)
+        if (calibrated) geometry = "finger snaps: ${"%.1f".format(abs(spacing) * 100)} cm along the long axis"
         show(St.PERMS)
     }
 
@@ -132,8 +148,14 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         }
     }
 
+    private fun bandText() = if (bandLo <= 200.0 && bandHi <= 8000.0 && bandHi >= 7999.0) "All sounds, 0.2–8 kHz · tap a band to focus on one sound"
+        else "Focused on ${khz(bandLo)}–${khz(bandHi)} kHz · long-press for all sounds"
+    private fun khz(f: Double) = if (f < 1000) "%.2f".format(f / 1000) else "%.1f".format(f / 1000)
+
     private fun show(s: St) {
-        st = s
+        st = s; following = false
+        spectrum.visibility = if (s == St.READY || s == St.SWEEP) View.VISIBLE else View.GONE
+        audio.events = s == St.SWEEP
         reportBox.visibility = if (s == St.CHECK || s == St.NOMIC) View.VISIBLE else View.GONE
         audio.snapping = s == St.CAL
         audio.sweeping = s == St.SWEEP
@@ -146,7 +168,8 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 buttons("Share the report" to { share(reportLines.joinToString("\n")) }, "Check again" to { runCheck() }) }
             St.CAL -> { calTaus.clear(); title.text = "Snap your fingers just above the top of the phone"
                 sub.text = "Hold it upright, about 10 cm away. Twice above, then twice below. This measures the two mics once."; meters.text = ""
-                buttons("Skip, assume 15 cm" to { spacing = 0.15; offset = 0.0; show(St.READY) }) }
+                if (posVector != null) buttons("Skip: use the mic positions" to { useGeometry(); show(St.READY) })
+                else buttons() }
             St.READY -> { title.text = "Point the camera at the area"
                 sub.text = "Start the sound and keep it playing. Stand 1 to 2 m away, press Start sweep, then wave the phone in a big figure of eight, about a metre wide, tilting it as you go."
                 buttons("Start sweep" to { newSweep() }, "Measure mics again" to { show(St.CAL) }, "Mic report" to { show(St.CHECK); report.text = reportLines.joinToString("\n"); buttons("Back" to { show(St.READY) }, "Share" to { share(reportLines.joinToString("\n")) }); title.text = "Microphone report"; sub.text = "" }) }
@@ -207,18 +230,52 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 report.text = lines.joinToString("\n")
                 if (c == null) { show(St.NOMIC); return@runOnUiThread }
                 choice = c; audio.start(c)
-                val p = getSharedPreferences("sweep", MODE_PRIVATE)
-                if (p.getString("calFor", "") == "${c.sourceName}|${c.deviceName}") show(St.READY) else show(St.CAL)
-                sub.text = "Using ${c.sourceName}, ${c.deviceName}. " + sub.text
+                gl.postDelayed({
+                    posVector = audio.pairVector
+                    reportLines = reportLines + listOf("while streaming:") + audio.activeReport.map { "    $it" }
+                    val p = getSharedPreferences("sweep", MODE_PRIVATE)
+                    if (p.getString("calFor", "") == "${c.sourceName}|${c.deviceName}") { useGeometry(); show(St.READY) } else show(St.CAL)
+                    sub.text = "Using ${c.sourceName}, ${c.deviceName}. " + sub.text
+                }, 600)
             }
         }
+    }
+
+    /** Decide the mic pair's direction and spacing from the mic positions and the finger snaps. */
+    private fun useGeometry(): String {
+        val pv = posVector
+        if (pv != null) {
+            val d = SweepMath.norm(pv); val u = SweepMath.unit(pv)
+            // Snaps above then below measure the pair's projection on the long axis: sp = d * u_y.
+            if (calibrated && abs(u[1]) > 0.5 && Math.signum(spacing) != Math.signum(u[1])) {
+                axisDevice = doubleArrayOf(0.0, 1.0, 0.0); geometry = "finger snaps (mic positions disagreed: snaps trusted)"
+                return "The mic positions and your snaps disagree on which mic is on top; using the snaps."
+            }
+            axisDevice = u; spacing = d
+            geometry = "mic positions: ${"%.1f".format(d * 100)} cm, direction x ${"%.2f".format(u[0])} y ${"%.2f".format(u[1])} z ${"%.2f".format(u[2])}" +
+                if (calibrated) ", confirmed by snaps" else ", not checked by snaps"
+            return "Mics ${"%.1f".format(d * 100)} cm apart" + if (calibrated) ", snaps agree ✓." else "."
+        }
+        axisDevice = doubleArrayOf(0.0, 1.0, 0.0)
+        geometry = if (calibrated) "finger snaps: ${"%.1f".format(abs(spacing) * 100)} cm along the long axis" else "assumed: channel 0 bottom, channel 1 top"
+        return if (calibrated) "Mics measured: ${"%.1f".format(abs(spacing) * 100)} cm apart." else ""
     }
 
     // ------------------------------------------------------------------ audio callbacks
     override fun onLevel(db: Double) { level = db }
 
-    override fun onSnap(a: DoubleArray, b: DoubleArray, na: DoubleArray, nb: DoubleArray) {
+    override fun onSpectrum(db: FloatArray, fs: Int) { runOnUiThread { spectrum.update(db, fs) } }
+
+    override fun onSnap(a: DoubleArray, b: DoubleArray, na: DoubleArray, nb: DoubleArray, onsetNanos: Long) {
         val tau = SweepMath.snapTdoa(a, b, na, nb, audio.fs.toDouble())
+        if (audio.sweeping) {
+            // A click, knock or scratch during the sweep: its first arrival, before any echo, gives a clean cone.
+            val p = nearestPose(onsetNanos) ?: return
+            val c = SweepMath.C * (tau - offset) / spacing
+            if (abs(c) <= 1.05) synchronized(meas) { meas.add(SweepMath.Meas(p.pos, p.axis, listOf(SweepMath.Cand(c.coerceIn(-1.0, 1.0), 1.0)), 1.0)) }
+            clicks++
+            return
+        }
         runOnUiThread {
             if (st != St.CAL) return@runOnUiThread
             calTaus.add(tau)
@@ -233,30 +290,35 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                         calTaus.clear(); title.text = "That did not work, try again"
                         sub.text = "Measured spacing ${"%.1f".format(sp * 100)} cm. Snap close to the edge, in line with the phone, starting above the top."
                     } else {
-                        spacing = sp; offset = off
+                        spacing = sp; offset = off; calibrated = true
                         val c = choice!!
                         getSharedPreferences("sweep", MODE_PRIVATE).edit().putFloat("spacing", sp.toFloat()).putFloat("offset", off.toFloat())
-                            .putString("calFor", "${c.sourceName}|${c.deviceName}").apply()
-                        show(St.READY); sub.text = "Mics measured: ${"%.1f".format(abs(sp) * 100)} cm apart. " + sub.text
+                            .putBoolean("calibrated", true).putString("calFor", "${c.sourceName}|${c.deviceName}").apply()
+                        val note = useGeometry()
+                        show(St.READY); sub.text = note + " " + sub.text
                     }
                 }
             }
         }
     }
 
+    @Volatile private var clicks = 0
+    private fun nearestPose(t: Long): Pose? {
+        val p = synchronized(poses) { poses.minByOrNull { abs(it.t - t) } } ?: return null
+        return if (abs(p.t - t) > 150_000_000L) null else p
+    }
+
     override fun onWindow(x0: DoubleArray, x1: DoubleArray, centreNanos: Long) {
-        val p: Pose = synchronized(poses) {
-            if (poses.isEmpty()) return
-            poses.minByOrNull { abs(it.t - centreNanos) }!!
-        }
-        if (abs(p.t - centreNanos) > 150_000_000L) return
-        val cands = SweepMath.windowCandidates(x0, x1, audio.fs.toDouble(), spacing, offset)
-        synchronized(meas) { meas.add(SweepMath.Meas(p.pos, p.axis, cands)) }
+        val p = nearestPose(centreNanos) ?: return
+        val fs = audio.fs.toDouble()
+        val cands = SweepMath.windowCandidates(x0, x1, fs, spacing, offset, lo = bandLo, hi = min(bandHi, fs / 2 - 1))
+        val q = SweepMath.lastQuality
+        synchronized(meas) { meas.add(SweepMath.Meas(p.pos, p.axis, cands, q)) }
     }
 
     // ------------------------------------------------------------------ sweep
     private fun newSweep() {
-        synchronized(meas) { meas.clear() }; synchronized(poses) { poses.clear() }; result = null
+        synchronized(meas) { meas.clear() }; synchronized(poses) { poses.clear() }; result = null; clicks = 0
         show(St.SWEEP)
     }
 
@@ -274,7 +336,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         val (w, t, n) = coverage(); val secs = n * 4096.0 / audio.fs
         fun bar(v: Double, goal: Double) = if (v >= goal) "✓" else "${(v / goal * 100).roundToInt()}%"
         meters.text = "Width ${"%.1f".format(w)} m ${bar(w, 0.8)}   Tilt ${t.roundToInt()}° ${bar(t, 40.0)}   Listened ${secs.roundToInt()} s ${bar(secs, 8.0)}\n" +
-            "Sound level ${level.roundToInt()} dB" + if (!tracking) "   ·   tracking lost: move slowly, aim at something textured" else ""
+            "Sound level ${level.roundToInt()} dB" + (if (clicks > 0) "   ·   $clicks clicks heard" else "") + if (!tracking) "   ·   tracking lost: move slowly, aim at something textured" else ""
         val ready = w >= 0.5 && t >= 25 && n >= 60
         if (n > 20 && !ready) {
             if (w < 0.5) { title.text = "Wider"; sub.text = "Move the phone further left and right, and up and down." }
@@ -288,7 +350,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         val m = synchronized(meas) { ArrayList(meas) }
         val thin = if (m.size <= 300) m else List(300) { m[it * m.size / 300] }
         thread {
-            val r = SweepMath.solve(thin, spacing)
+            val r = SweepMath.solve(thin, spacing, centreOffset = 0.0)
             runOnUiThread {
                 result = r; st = St.RESULT
                 if (r == null) { title.text = "Not enough sound heard"; sub.text = "Make sure the sound keeps playing, then sweep again." }
@@ -296,15 +358,41 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                     title.text = when { r.ambiguity > 0.8 -> "Two places fit: sweep again, wider and with more tilt"
                         r.distance > 1.4 -> "Direction found: walk towards the marker"
                         r.spread > 0.3 -> "Found, roughly: sweep again for a tighter fix"; else -> "Found" }
-                    sub.text = if (r.distance > 1.4) "Beyond about 1.5 m echoes blur the distance but the direction holds. From about 1 m away, press New sweep for the exact spot."
+                    sub.text = if (r.ambiguity > 0.8) "The sweep fits two places about equally. Sweep again: wider, rolling and tipping the phone more, with the sound in front of you."
+                               else if (r.distance > 1.4) "Beyond about 1.5 m echoes blur the distance but the direction holds. From about 1 m away, press New sweep for the exact spot."
                                else "Uncertainty about ±${max(2, (r.spread * 100).roundToInt())} cm. Walk round it: the marker stays on the spot."
                 }
                 meters.text = ""
-                val summary = { r?.let { "SoundLoc Sweep result: ${"%.2f".format(it.distance)} m from the sweep, ±${(it.spread * 100).roundToInt()} cm, ${it.used} windows, ambiguity ${"%.2f".format(it.ambiguity)}, mics ${"%.1f".format(abs(spacing) * 100)} cm, ${choice?.sourceName}" } ?: "" }
-                buttons("Sweep more" to { st = St.SWEEP; audio.sweeping = true; result = null; marker.visibility = View.GONE; title.text = "Keep sweeping"; sub.text = "New windows are added to the earlier ones." },
-                    "New sweep" to { newSweep() }, "Share" to { share(summary()) })
+                val summary = { (listOf(r?.let { "SoundLoc Sweep result: ${"%.2f".format(it.distance)} m from the sweep, ±${(it.spread * 100).roundToInt()} cm, ${it.used} windows, ambiguity ${"%.2f".format(it.ambiguity)}" } ?: "SoundLoc Sweep: no result",
+                    "mics: ${choice?.sourceName}, ${choice?.deviceName}; spacing ${"%.1f".format(spacing * 100)} cm, offset ${"%.1f".format(offset * 1e6)} µs",
+                    "geometry: $geometry", "camera clock: ${if (frameClockIsBoot == true) "frame timestamps" else "update time"}") + audio.activeReport).joinToString("\n") }
+                val more = { st = St.SWEEP; audio.sweeping = true; audio.events = true; result = null; marker.visibility = View.GONE; spectrum.visibility = View.VISIBLE; title.text = "Keep sweeping"; sub.text = "New windows are added to the earlier ones." }
+                if (r == null) buttons("Sweep more" to more, "New sweep" to { newSweep() }, "Share" to { share(summary()) })
+                else buttons("Follow" to { startFollow() }, "Sweep more" to more, "Share" to { share(summary()) })
             }
         }
+    }
+
+    /** Follow mode: keep listening while you walk in; every second, refine the marker from the last ~6 s. */
+    private fun startFollow() {
+        following = true; audio.sweeping = true; audio.events = true
+        title.text = "Following: walk towards the marker"; sub.text = "Keep the sound playing and keep moving the phone a little, left and right. The marker tightens as you get closer."
+        buttons("Stop following" to { following = false; audio.sweeping = false; audio.events = false; title.text = "Stopped following"; buttons("Follow" to { startFollow() }, "New sweep" to { newSweep() }) }, "New sweep" to { newSweep() })
+        val tick = object : Runnable { override fun run() {
+            if (!following || st != St.RESULT) return
+            val cur = result ?: return
+            val recent = synchronized(meas) { meas.takeLast(70) }
+            thread {
+                val r = SweepMath.refine(recent, spacing, cur.point)
+                runOnUiThread {
+                    if (!following) return@runOnUiThread
+                    if (r != null) { result = r; sub.text = "Following · ±${max(1, (r.spread * 100).roundToInt())} cm · keep moving the phone a little" }
+                    else sub.text = "Following · move the phone a little more, left and right"
+                    gl.postDelayed(this, 1000)
+                }
+            }
+        } }
+        gl.postDelayed(tick, 1000)
     }
 
     // ------------------------------------------------------------------ GL thread
@@ -330,8 +418,10 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 if (frameClockIsBoot == null && f.timestamp != 0L) frameClockIsBoot = abs(f.timestamp - now) < 1_000_000_000L
                 val t = if (frameClockIsBoot == true) f.timestamp else now
                 val cp = cam.pose; val sp = f.androidSensorPose
-                val ax = FloatArray(3); sp.rotateVector(floatArrayOf(0f, 1f, 0f), 0, ax, 0)   // the phone's long axis, bottom -> top
-                val pose = Pose(t, doubleArrayOf(cp.tx().toDouble(), cp.ty().toDouble(), cp.tz().toDouble()),
+                val ax = FloatArray(3); val dn = FloatArray(3)
+                sp.rotateVector(floatArrayOf(axisDevice[0].toFloat(), axisDevice[1].toFloat(), axisDevice[2].toFloat()), 0, ax, 0)  // channel 0 mic -> channel 1 mic
+                sp.rotateVector(floatArrayOf(0f, -0.06f, 0f), 0, dn, 0)   // the mics' midpoint sits about 6 cm below the camera
+                val pose = Pose(t, doubleArrayOf((cp.tx() + dn[0]).toDouble(), (cp.ty() + dn[1]).toDouble(), (cp.tz() + dn[2]).toDouble()),
                     doubleArrayOf(ax[0].toDouble(), ax[1].toDouble(), ax[2].toDouble()))
                 synchronized(poses) { poses.add(pose); if (poses.size > 3000) poses.subList(0, 1000).clear() }
                 result?.let { r -> project(cam, r, pose.pos) }
@@ -379,5 +469,42 @@ class MarkerView(c: Context) : View(c) {
         val tw = pt.measureText(label) / 2 + 18
         val ty = if (ring) 170f else 90f
         c.drawRoundRect(cx - tw, ty - 46, cx + tw, ty + 14, 16f, 16f, pb); c.drawText(label, cx, ty, pt)
+    }
+}
+
+/** Live spectrum strip: tap a band to focus on one sound, long-press to listen to everything again. */
+class SpectrumView(c: Context, private val onPick: (Double, Double) -> Unit) : View(c) {
+    var label = ""
+        set(v) { field = v; invalidate() }
+    private var db = FloatArray(SPEC_BANDS) { -120f }; private var fs = 48000
+    private var sel = -1
+    private val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(89, 182, 255) }
+    private val hot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 138, 76) }
+    private val bg = Paint().apply { color = Color.argb(150, 0, 0, 0) }
+    private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 30f }
+    private fun edge(i: Int) = 100.0 * Math.pow((fs / 2.0) / 100.0, i.toDouble() / SPEC_BANDS)
+    fun update(d: FloatArray, rate: Int) { for (i in d.indices) db[i] = 0.6f * db[i] + 0.4f * d[i]; fs = rate; invalidate() }
+    private var downAt = 0L
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.action) {
+            MotionEvent.ACTION_DOWN -> downAt = e.eventTime
+            MotionEvent.ACTION_UP -> {
+                if (e.eventTime - downAt > 600) { sel = -1; onPick(200.0, 8000.0) }
+                else { sel = (e.x / width * SPEC_BANDS).toInt().coerceIn(0, SPEC_BANDS - 1)
+                    onPick(edge(max(0, sel - 1)), edge(min(SPEC_BANDS, sel + 2))) }
+                invalidate()
+            }
+        }
+        return true
+    }
+    override fun onDraw(c: Canvas) {
+        c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), 16f, 16f, bg)
+        val top = db.maxOrNull() ?: 0f; val h = height - 44f; val bw = width.toFloat() / SPEC_BANDS
+        for (i in 0 until SPEC_BANDS) {
+            val v = ((db[i] - (top - 50f)) / 50f).coerceIn(0.02f, 1f)
+            val p = if (sel >= 0 && i in sel - 1..sel + 1) hot else bar
+            c.drawRect(i * bw + 2, 44f + h * (1 - v), (i + 1) * bw - 2, height.toFloat() - 4, p)
+        }
+        c.drawText(label, 16f, 34f, tp)
     }
 }

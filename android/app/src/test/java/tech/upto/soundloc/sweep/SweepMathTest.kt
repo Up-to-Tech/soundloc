@@ -4,46 +4,137 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.*
 
-/** The Kotlin port must locate a simulated sweep as the web page does (docs/sweep/sweep-core.js demo). */
+/**
+ * Simulated sweeps (direct sound plus a floor echo, mic noise, 1 cm / 1 degree tracking error)
+ * through the same code the app runs.
+ */
 class SweepMathTest {
     private var seed = 7L
     private fun rnd(): Double { seed = (seed * 1103515245 + 12345) and 0x7fffffff; return seed / 2147483647.0 }
     private fun g() = sqrt(-2 * ln(rnd() + 1e-12)) * cos(2 * PI * rnd())
+    private val V = SweepMath
 
-    @Test fun findsSimulatedSource() {
-        val fs = 48000.0; val n = 4096; val sp = 0.15; val N = 120; val C = SweepMath.C
-        val src = doubleArrayOf(0.35, 1.0, -1.6); val img = doubleArrayOf(0.35, -1.0, -1.6)
-        val meas = ArrayList<SweepMath.Meas>()
+    /** A steady noise source at [pos], band-limited to [lo]-[hi] Hz, with amplitude [gain]. */
+    class Src(val pos: DoubleArray, val lo: Double, val hi: Double, val gain: Double)
+
+    /** Mic positions for each window plus the true channel-0 -> channel-1 axis. */
+    private class Path(val mid: List<DoubleArray>, val axis: List<DoubleArray>)
+
+    private fun path(N: Int, pairDevice: DoubleArray): Path {
+        val mids = ArrayList<DoubleArray>(); val axes = ArrayList<DoubleArray>()
         for (i in 0 until N) {
             val u = 2 * PI * i / (N - 1)
             val pos = doubleArrayOf(0.5 * sin(u), 1.3 + 0.25 * sin(2 * u), 0.1 * cos(u))
             val roll = Math.toRadians(60.0) * sin(u / 2).pow(2); val pitch = Math.toRadians(25.0) * sin(3 * u)
-            val a = SweepMath.unit(doubleArrayOf(sin(roll), cos(roll) * cos(pitch), -cos(roll) * sin(pitch)))
-            val mid = SweepMath.add(pos, SweepMath.scl(a, -0.06))
-            val mics = listOf(SweepMath.sub(mid, SweepMath.scl(a, sp / 2)), SweepMath.add(mid, SweepMath.scl(a, sp / 2)))
+            // device -> world: roll about z (viewing axis), then pitch about x
+            fun rot(v: DoubleArray): DoubleArray {
+                val a = doubleArrayOf(v[0] * cos(roll) + v[1] * sin(roll), -v[0] * sin(roll) + v[1] * cos(roll), v[2])
+                return doubleArrayOf(a[0], a[1] * cos(pitch) + a[2] * sin(pitch), -a[1] * sin(pitch) + a[2] * cos(pitch))
+            }
+            mids.add(V.add(pos, rot(doubleArrayOf(0.0, -0.06, 0.0)))); axes.add(V.unit(rot(pairDevice)))
+        }
+        return Path(mids, axes)
+    }
+
+    /** Simulate windows; the measurements use [useAxis] (default: the true axis). */
+    private fun sweep(srcs: List<Src>, pairDevice: DoubleArray = doubleArrayOf(0.0, 0.15, 0.0), N: Int = 120,
+                      lo: Double = 200.0, hi: Double = 8000.0, flipAxis: Boolean = false): List<SweepMath.Meas> {
+        val fs = 48000.0; val n = 4096; val sp = V.norm(pairDevice); val P = path(N, pairDevice)
+        val out = ArrayList<SweepMath.Meas>()
+        for (i in 0 until N) {
+            val a = P.axis[i]; val mid = P.mid[i]
+            val mics = listOf(V.sub(mid, V.scl(a, sp / 2)), V.add(mid, V.scl(a, sp / 2)))   // channel 0, channel 1
             val m = 2 * n; val re = Array(2) { DoubleArray(m) }; val im = Array(2) { DoubleArray(m) }
-            for (f in 1 until m / 2) {
-                val sr = g(); val si = g(); val w = 2 * PI * f / m * fs
-                for (k in 0..1) {
-                    var r = 0.0; var q = 0.0
-                    for ((p, gain) in listOf(src to 1.0, img to 0.5)) {
-                        val d = SweepMath.norm(SweepMath.sub(p, mics[k])); val ph = -w * d / C; r += gain / d * cos(ph); q += gain / d * sin(ph)
+            for (s in srcs) {
+                val img = doubleArrayOf(s.pos[0], -s.pos[1], s.pos[2])
+                for (f in 1 until m / 2) {
+                    val fr = f * fs / m; if (fr < s.lo || fr > s.hi) continue
+                    val sr = g() * s.gain; val si = g() * s.gain; val w = 2 * PI * fr
+                    for (k in 0..1) {
+                        var r = 0.0; var q = 0.0
+                        for ((p, gain) in listOf(s.pos to 1.0, img to 0.5)) {
+                            val d = V.norm(V.sub(p, mics[k])); val ph = -w * d / V.C; r += gain / d * cos(ph); q += gain / d * sin(ph)
+                        }
+                        re[k][f] += sr * r - si * q; im[k][f] += sr * q + si * r
                     }
-                    re[k][f] = sr * r - si * q; im[k][f] = sr * q + si * r; re[k][m - f] = re[k][f]; im[k][m - f] = -im[k][f]
                 }
             }
-            for (k in 0..1) SweepMath.fft(re[k], im[k], true)
+            for (k in 0..1) { for (f in 1 until m / 2) { re[k][m - f] = re[k][f]; im[k][m - f] = -im[k][f] }; V.fft(re[k], im[k], true) }
             val x0 = DoubleArray(n) { re[0][it + n / 2] }; val x1 = DoubleArray(n) { re[1][it + n / 2] }
             val sd = sqrt(x0.sumOf { it * it } / n) * 0.1
             for (k in 0 until n) { x0[k] += g() * sd; x1[k] += g() * sd }
-            val cands = SweepMath.windowCandidates(x0, x1, fs, sp, 0.0)
-            val pn = SweepMath.add(pos, doubleArrayOf(g() * 0.01, g() * 0.01, g() * 0.01))
-            val an = SweepMath.unit(SweepMath.add(a, SweepMath.scl(doubleArrayOf(g(), g(), g()), PI / 180)))
-            meas.add(SweepMath.Meas(pn, an, cands))
+            val cands = V.windowCandidates(x0, x1, fs, sp, 0.0, lo = lo, hi = hi)
+            val q = V.lastQuality
+            val pn = V.add(mid, doubleArrayOf(g() * 0.01, g() * 0.01, g() * 0.01))
+            val an = V.unit(V.add(if (flipAxis) V.scl(a, -1.0) else a, V.scl(doubleArrayOf(g(), g(), g()), PI / 180)))
+            out.add(SweepMath.Meas(pn, an, cands, q))
         }
-        val r = SweepMath.solve(meas, sp)!!
-        val e = SweepMath.norm(SweepMath.sub(r.point, src))
-        println("error ${"%.1f".format(e * 100)} cm, spread ${"%.1f".format(r.spread * 100)} cm, distance ${"%.2f".format(r.distance)} m")
-        assertTrue("error $e", e < 0.05)
+        return out
+    }
+
+    private val target = doubleArrayOf(0.35, 1.0, -1.6)
+    private fun err(r: SweepMath.Result?, truth: DoubleArray) = if (r == null) 99.0 else V.norm(V.sub(r.point, truth))
+
+    /** Errors over [k] random draws, so one unlucky draw neither passes nor fails a test. */
+    private fun errors(k: Int, pair: DoubleArray = doubleArrayOf(0.0, 0.15, 0.0)): List<Double> = (1..k).map {
+        seed = 1000L + it * 7919
+        err(V.solve(sweep(listOf(Src(target, 200.0, 8000.0, 1.0)), pairDevice = pair), V.norm(pair), centreOffset = 0.0), target)
+    }.sorted()
+
+    @Test fun findsSimulatedSource() {
+        val e = errors(5)
+        println("plain: errors " + e.map { "%.1f".format(it * 100) } + " cm")
+        assertTrue("median ${e[2]}", e[2] < 0.05); assertTrue("worst ${e[4]}", e[4] < 0.10)
+    }
+
+    @Test fun micPairNotAlongTheLongAxis() {
+        // e.g. bottom mic on the front edge and top mic on the back, near the camera
+        val e = errors(5, doubleArrayOf(0.02, 0.14, -0.008))
+        println("tilted pair: errors " + e.map { "%.1f".format(it * 100) } + " cm")
+        assertTrue("median ${e[2]}", e[2] < 0.05); assertTrue("worst ${e[4]}", e[4] < 0.10)
+    }
+
+    @Test fun swappedChannelsPutTheSoundOnTheOtherSide() {
+        // The failure seen on the S26 Ultra: the mic order assumed backwards.
+        val meas = sweep(listOf(Src(target, 200.0, 8000.0, 1.0)), flipAxis = true)
+        val r = V.solve(meas, 0.15, centreOffset = 0.0)!!
+        val c = r.centre; val u = V.unit(V.sub(r.point, c)); val v = V.unit(V.sub(target, c))
+        val ang = Math.toDegrees(acos((u[0] * v[0] + u[1] * v[1] + u[2] * v[2]).coerceIn(-1.0, 1.0)))
+        println("swapped channels: ${"%.0f".format(ang)} degrees off, ambiguity ${"%.2f".format(r.ambiguity)}")
+        assertTrue("a swapped pair must not look right", ang > 90)
+    }
+
+    @Test fun pickTheSoundIgnoresALouderNoiseElsewhere() {
+        val other = doubleArrayOf(-1.2, 0.6, -0.8)
+        val srcs = listOf(Src(target, 2500.0, 4500.0, 1.0), Src(other, 200.0, 1800.0, 2.0))
+        val all = V.solve(sweep(srcs), 0.15, centreOffset = 0.0)
+        val picked = V.solve(sweep(srcs, lo = 2300.0, hi = 4700.0), 0.15, centreOffset = 0.0)
+        println("two sounds: all bands error ${"%.0f".format(err(all, target) * 100)} cm, picked band error ${"%.1f".format(err(picked, target) * 100)} cm")
+        assertTrue(err(picked, target) < 0.08)
+        assertTrue(err(picked, target) < err(all, target))
+    }
+
+    @Test fun clickTimingMatchesGeometry() {
+        val fs = 48000.0; val n = 2400; val delay = 9.4                       // channel 1 hears it 9.4 samples earlier
+        val click = DoubleArray(n); for (i in 0 until 200) click[600 + i] = g() * exp(-i / 30.0)
+        fun shifted(d: Double): DoubleArray {
+            var m = 1; while (m < 2 * n) m *= 2
+            val re = DoubleArray(m); val im = DoubleArray(m); click.copyInto(re); V.fft(re, im, false)
+            for (f in 0 until m) { val k = if (f <= m / 2) f else f - m; val ph = -2 * PI * k * d / m
+                val r = re[f] * cos(ph) - im[f] * sin(ph); val q = re[f] * sin(ph) + im[f] * cos(ph); re[f] = r; im[f] = q }
+            V.fft(re, im, true); return re.copyOf(n)
+        }
+        val noise = DoubleArray(4000) { g() * 1e-4 }
+        val tau = V.snapTdoa(shifted(delay), click, noise, noise, fs)
+        println("click: measured ${"%.2f".format(tau * fs)} samples, true $delay")
+        assertTrue(abs(tau * fs - delay) < 0.3)
+    }
+
+    @Test fun followModeHomesInFromAnEarlierAnswer() {
+        val meas = sweep(listOf(Src(target, 200.0, 8000.0, 1.0)), N = 70)
+        val start = V.add(target, doubleArrayOf(0.2, -0.15, 0.15))
+        val r = V.refine(meas, 0.15, start)
+        println("follow: from ${"%.0f".format(err(null, target).let { V.norm(V.sub(start, target)) * 100 })} cm to ${"%.1f".format(err(r, target) * 100)} cm")
+        assertTrue(err(r, target) < 0.05)
     }
 }

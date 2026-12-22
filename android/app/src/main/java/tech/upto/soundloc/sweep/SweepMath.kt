@@ -11,7 +11,8 @@ object SweepMath {
     const val C = 343.0
 
     data class Cand(val cos: Double, val w: Double)
-    data class Meas(val pos: DoubleArray, val axis: DoubleArray, val cands: List<Cand>)
+    /** One measurement: where the mics were, the channel-0 -> channel-1 axis, the candidate cosines, and a quality 0..1. */
+    data class Meas(val pos: DoubleArray, val axis: DoubleArray, val cands: List<Cand>, val q: Double = 1.0)
     data class Result(val point: DoubleArray, val distance: Double, val spread: Double,
                       val ambiguity: Double, val used: Int, val centre: DoubleArray)
 
@@ -67,6 +68,18 @@ object SweepMath {
         if (mx <= 0) return emptyList()
         val peaks = (1 until v.size - 1).filter { v[it] >= v[it - 1] && v[it] > v[it + 1] }.sortedByDescending { v[it] }
         val out = ArrayList<Cand>()
+        lastQuality = 0.0
+        if (peaks.isNotEmpty()) {
+            // PHAT coherence at the best lag: mean of cos(phase error) over the band
+            val lag = (l0 + peaks[0]).toDouble() / up; var sc = 0.0; var nb = 0
+            for (f in f0..f1) {
+                val cr = ar[f] * br[f] + ai[f] * bi[f]; val ci = ai[f] * br[f] - ar[f] * bi[f]; val mg = hypot(cr, ci)
+                if (mg <= 0) continue
+                val ph = 2 * PI * f * lag / m
+                sc += (cr * cos(ph) - ci * sin(ph)) / mg; nb++
+            }
+            lastQuality = if (nb > 0) max(0.0, sc / nb) else 0.0
+        }
         for (i in peaks.take(k)) {
             if (v[i] < rel * v[peaks[0]]) break
             val y0 = v[i - 1]; val y1 = v[i]; val y2 = v[i + 1]; val d = y0 - 2 * y1 + y2
@@ -76,6 +89,9 @@ object SweepMath {
         }
         return out
     }
+
+    /** Coherence of the last window passed to [windowCandidates], 0..1 (not thread-safe: call from one thread). */
+    @Volatile var lastQuality = 0.0
 
     /** Gated GCC-PHAT time difference for one impulsive sound (finger snaps), seconds. */
     fun snapTdoa(a: DoubleArray, b: DoubleArray, na: DoubleArray, nb: DoubleArray, fs: Double): Double {
@@ -115,18 +131,21 @@ object SweepMath {
     fun unit(a: DoubleArray) = scl(a, 1 / norm(a))
 
     private class Rows(val b: Array<DoubleArray>, val t: Array<DoubleArray>, val c: Array<DoubleArray>,
-                       val w: Array<DoubleArray>, val pos: Array<DoubleArray>, val s2: Double)
+                       val w: Array<DoubleArray>, val pos: Array<DoubleArray>, val q: DoubleArray, val s2: Double)
 
     private fun prepare(meas: List<Meas>, spacing: Double, centreOffset: Double): Rows {
         val keep = meas.filter { it.cands.isNotEmpty() }; val s = abs(spacing) / 2
         val b = ArrayList<DoubleArray>(); val t = ArrayList<DoubleArray>(); val c = ArrayList<DoubleArray>()
-        val w = ArrayList<DoubleArray>(); val p = ArrayList<DoubleArray>()
+        val w = ArrayList<DoubleArray>(); val p = ArrayList<DoubleArray>(); val q = ArrayList<Double>()
         for (m in keep) {
             val a = unit(m.axis); val mid = add(m.pos, scl(a, centreOffset)); val top = m.cands.maxOf { it.w }
             b.add(sub(mid, scl(a, s))); t.add(add(mid, scl(a, s)))
-            c.add(m.cands.map { it.cos }.toDoubleArray()); w.add(m.cands.map { it.w / top }.toDoubleArray()); p.add(m.pos)
+            c.add(m.cands.map { it.cos }.toDoubleArray()); w.add(m.cands.map { it.w / top }.toDoubleArray()); p.add(m.pos); q.add(m.q)
         }
-        return Rows(b.toTypedArray(), t.toTypedArray(), c.toTypedArray(), w.toTypedArray(), p.toTypedArray(), abs(spacing))
+        // Weight windows by coherence, relative to the best ones, so echo-dominated moments count less.
+        val qs = q.toDoubleArray(); val qref = qs.sortedDescending().let { if (it.isEmpty()) 1.0 else it[it.size / 5] }.coerceAtLeast(1e-6)
+        for (i in qs.indices) qs[i] = (qs[i] / qref).coerceIn(0.05, 1.0)
+        return Rows(b.toTypedArray(), t.toTypedArray(), c.toTypedArray(), w.toTypedArray(), p.toTypedArray(), qs, abs(spacing))
     }
 
     private fun score(P: Rows, idx: IntArray, x: DoubleArray, sigma: Double): Double {
@@ -138,7 +157,7 @@ object SweepMath {
             val pred = (db - dt) / P.s2; var best = 0.0
             val c = P.c[r]; val w = P.w[r]
             for (q in c.indices) { val e = pred - c[q]; val v = w[q] * exp(-e * e * k); if (v > best) best = v }
-            s += best
+            s += P.q[r] * best
         }
         return s
     }
@@ -195,6 +214,24 @@ object SweepMath {
             val r = nelderMead({ neg(idx, it) }, x, 0.03, 300); val d = sub(r.first, x); ss += d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
         }
         return Result(x, norm(sub(x, centre)), 2 * sqrt(ss / 10), amb, n, centre)
+    }
+
+    /** Follow mode: refine an earlier answer from recent windows only, no grid search.  Null if they do not fit. */
+    fun refine(meas: List<Meas>, spacing: Double, x0: DoubleArray, sigma: Double = 0.05, centreOffset: Double = 0.0): Result? {
+        val P = prepare(meas, spacing, centreOffset); val n = P.b.size
+        if (n < 12) return null
+        val all = IntArray(n) { it }
+        var centre = doubleArrayOf(0.0, 0.0, 0.0); for (p in P.pos) centre = add(centre, scl(p, 1.0 / n))
+        val r = nelderMead({ -score(P, all, it, sigma) }, x0, 0.05, 400)
+        val fit = -r.second / P.q.sum()
+        if (fit < 0.3 || norm(sub(r.first, x0)) > 1.0) return null
+        var seed = 777L; fun rnd(): Double { seed = (seed * 1103515245 + 12345) and 0x7fffffff; return seed / 2147483647.0 }
+        var ss = 0.0
+        repeat(6) {
+            val idx = IntArray(n) { min(n - 1, (rnd() * n).toInt()) }
+            val b = nelderMead({ -score(P, idx, it, sigma) }, r.first, 0.03, 200); val d = sub(b.first, r.first); ss += d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+        }
+        return Result(r.first, norm(sub(r.first, centre)), 2 * sqrt(ss / 6), 0.0, n, centre)
     }
 
     /** Is a stereo recording really two mics?  Both channels carry sound and they differ. */
