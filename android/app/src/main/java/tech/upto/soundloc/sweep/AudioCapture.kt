@@ -41,14 +41,22 @@ class AudioCapture(private val ctx: Context) {
     @Volatile var pairVector: DoubleArray? = null
     @Volatile var activeReport: List<String> = emptyList()
 
+    private fun known(p: MicrophoneInfo.Coordinate3F) =
+        p != MicrophoneInfo.POSITION_UNKNOWN && listOf(p.x, p.y, p.z).all { it.isFinite() && it > -0.5f && it < 0.5f }
+
+    /** The vector between the two active mics with known positions, order unknown (processed channels). */
+    @Volatile var pairAny: DoubleArray? = null
+
     /** Which physical mic feeds each channel, from AudioRecord.getActiveMicrophones (Android 9+). */
     private fun activeInfo(r: AudioRecord): Pair<List<String>, DoubleArray?> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return Pair(listOf("active microphones: needs Android 9"), null)
         return try {
             val lines = ArrayList<String>(); val pos = HashMap<Int, DoubleArray>()
+            val anyPos = ArrayList<DoubleArray>(); val seen = HashSet<Int>()
             for (m in r.activeMicrophones) {
                 val p = m.position
-                val known = p != MicrophoneInfo.POSITION_UNKNOWN && listOf(p.x, p.y, p.z).all { it.isFinite() && it > -0.5f && it < 0.5f }
+                val known = known(p)
+                if (known && seen.add(m.id)) anyPos.add(doubleArrayOf(p.x.toDouble(), p.y.toDouble(), p.z.toDouble()))
                 for (cm in m.channelMapping) {
                     val direct = cm.second == MicrophoneInfo.CHANNEL_MAPPING_DIRECT
                     lines.add("channel ${cm.first}: mic ${m.id} '${m.description}', ${if (direct) "direct" else "processed"}, " +
@@ -56,11 +64,14 @@ class AudioCapture(private val ctx: Context) {
                     if (known && direct && !pos.containsKey(cm.first)) pos[cm.first] = doubleArrayOf(p.x.toDouble(), p.y.toDouble(), p.z.toDouble())
                 }
             }
+            lastAny = if (anyPos.size == 2) SweepMath.sub(anyPos[1], anyPos[0]) else null
             val a = pos[0]; val b = pos[1]
             val d = if (a != null && b != null) SweepMath.sub(b, a) else null
             Pair(lines.ifEmpty { listOf("active microphones: none reported") }, if (d != null && SweepMath.norm(d) in 0.03..0.4) d else null)
         } catch (e: Exception) { Pair(listOf("active microphones unavailable: ${e.message}"), null) }
     }
+
+    private var lastAny: DoubleArray? = null
 
     @Volatile var sweeping = false
     @Volatile var snapping = false
@@ -94,7 +105,8 @@ class AudioCapture(private val ctx: Context) {
         return try {
             am.microphones.map { m ->
                 val p = m.position
-                "mic ${m.id} '${m.description}' at x ${"%.3f".format(p.x)} y ${"%.3f".format(p.y)} z ${"%.3f".format(p.z)} m"
+                if (!known(p)) "mic ${m.id} '${m.description}', position unknown"
+                else "mic ${m.id} '${m.description}' at x ${"%.3f".format(p.x)} y ${"%.3f".format(p.y)} z ${"%.3f".format(p.z)} m"
             }
         } catch (e: Exception) { listOf("microphone list unavailable: ${e.message}") }
     }
@@ -117,7 +129,10 @@ class AudioCapture(private val ctx: Context) {
     }
 
     /** Try every source x built-in mic; returns (first stereo choice or null, report lines). */
+    /** Tries every source and device and keeps the best: channels mapped directly to single mics first,
+     *  then the least processed source (unprocessed, camcorder, voice recognition, mic). */
     fun check(progress: (String) -> Unit): Pair<Choice?, List<String>> {
+        val found = ArrayList<Pair<Choice, Int>>()
         val report = ArrayList<String>()
         report.add("${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}")
         report.addAll(micInfo())
@@ -127,14 +142,14 @@ class AudioCapture(private val ctx: Context) {
             val choice = Choice(src, name, d, dn)
             val r = open(choice)
             if (r == null) { report.add("$name, $dn: cannot open in stereo"); progress(report.last()); continue }
-            val n = fs; val buf = FloatArray(2 * n); var got = 0
+            val n = fs; val buf = FloatArray(2 * n); var got = 0; var direct = false
             try {
                 r.startRecording()
                 val t0 = System.currentTimeMillis()
                 while (got < buf.size && System.currentTimeMillis() - t0 < 2500) {
                     val k = r.read(buf, got, buf.size - got, AudioRecord.READ_BLOCKING); if (k <= 0) break; got += k
                 }
-                if (got > 0) report.addAll(activeInfo(r).first.map { "    $it" })
+                if (got > 0) { val (lines, d) = activeInfo(r); report.addAll(lines.map { "    $it" }); direct = d != null }
                 r.stop()
             } catch (e: Exception) { }
             r.release()
@@ -146,11 +161,16 @@ class AudioCapture(private val ctx: Context) {
             report.add("$name, $dn: ${if (ok) "two separate channels ✓" else "one channel"} (level gap $gap)")
             progress(report.last())
             if (ok) {
-                val hi = tryHigh(choice, report); progress(report.last())
-                return Pair(hi ?: choice, report)
+                val rank = (if (direct) 10 else 0) + when { name.startsWith("unprocessed") -> 3; name == "camcorder" -> 2; name == "voice recognition" -> 1; else -> 0 }
+                found.add(choice to rank)
+                if (direct) report.add("    channels map directly to single mics ✓")
             }
         }
-        return Pair(null, report)
+        val best = found.maxByOrNull { it.second }?.first ?: return Pair(null, report)
+        report.add("chosen: ${best.sourceName}, ${best.deviceName}")
+        progress(report.last())
+        val hi = tryHigh(best, report); progress(report.last())
+        return Pair(hi ?: best, report)
     }
 
     /** Can this source record two channels at 96 kHz?  Reports how much sound there is above 22 kHz. */
@@ -196,7 +216,7 @@ class AudioCapture(private val ctx: Context) {
             val sm = 4096; val sbuf = DoubleArray(sm); var sn = 0; var lastSpec = 0L
             val edges = DoubleArray(SPEC_BANDS + 1) { 100.0 * Math.pow((fs / 2.0) / 100.0, it.toDouble() / SPEC_BANDS) }
             r.startRecording()
-            activeInfo(r).let { (lines, d) -> activeReport = lines; pairVector = d }
+            activeInfo(r).let { (lines, d) -> activeReport = lines; pairVector = d; pairAny = lastAny }
             while (running) {
                 val k = r.read(buf, 0, buf.size, AudioRecord.READ_BLOCKING); if (k <= 0) continue
                 val n = k / 2

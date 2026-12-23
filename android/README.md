@@ -25,6 +25,21 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.3
+
+From the first mic report (Galaxy S26 Ultra, SM-S948B): the camcorder source gave two channels,
+but Android listed both mics (bottom `built_in_mic` and the top `back_mic` by the cameras, 14.3 cm
+apart) as *processed* on channel 0, so it is not certain each channel is one raw mic. 96 kHz works,
+but the phone filters out sound above about 20 kHz (-53 dB at 25-40 kHz), so ultrasonic leak
+finding needs an external ultrasonic mic.
+
+- The mic check now tries every source and keeps the best: channels mapped directly to single
+  mics first, then unprocessed, camcorder, voice recognition, mic.
+- When positions are known but not which channel is which, the finger snaps give the order, and
+  the spacing they measure is compared with the mics' real spacing along the phone: a match means
+  the channels behave like the two physical mics; a mismatch shows a warning.
+- Unknown mic positions are shown as such in the report.
+
 ### Version 0.2
 
 - **Which mic is which.** The first test put the sound on the opposite side: the app had the

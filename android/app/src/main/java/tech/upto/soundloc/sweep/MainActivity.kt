@@ -71,6 +71,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private var geometry = "assumed: channel 0 bottom, channel 1 top"
     private var calibrated = false
     private var posVector: DoubleArray? = null
+    private var posAny: DoubleArray? = null
     private val calTaus = ArrayList<Double>()
 
     private class Pose(val t: Long, val pos: DoubleArray, val axis: DoubleArray)
@@ -231,7 +232,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 if (c == null) { show(St.NOMIC); return@runOnUiThread }
                 choice = c; audio.start(c)
                 gl.postDelayed({
-                    posVector = audio.pairVector
+                    posVector = audio.pairVector; posAny = audio.pairAny
                     reportLines = reportLines + listOf("while streaming:") + audio.activeReport.map { "    $it" }
                     val p = getSharedPreferences("sweep", MODE_PRIVATE)
                     if (p.getString("calFor", "") == "${c.sourceName}|${c.deviceName}") { useGeometry(); show(St.READY) } else show(St.CAL)
@@ -255,6 +256,21 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             geometry = "mic positions: ${"%.1f".format(d * 100)} cm, direction x ${"%.2f".format(u[0])} y ${"%.2f".format(u[1])} z ${"%.2f".format(u[2])}" +
                 if (calibrated) ", confirmed by snaps" else ", not checked by snaps"
             return "Mics ${"%.1f".format(d * 100)} cm apart" + if (calibrated) ", snaps agree ✓." else "."
+        }
+        val pa = posAny
+        if (pa != null && calibrated && abs(pa[1]) > 0.03) {
+            // Positions known but not which channel is which (processed channels): the snaps give the order,
+            // and the spacing they measure tells whether the channels behave like the two physical mics.
+            val d = if (Math.signum(pa[1]) == Math.signum(spacing)) pa else SweepMath.scl(pa, -1.0)
+            val expected = abs(d[1]); val measured = abs(spacing)
+            if (abs(measured - expected) < 0.035) {
+                axisDevice = SweepMath.unit(d); spacing = SweepMath.norm(d)
+                geometry = "mic positions ordered by snaps: ${"%.1f".format(spacing * 100)} cm (snaps ${"%.1f".format(measured * 100)} cm, expected ${"%.1f".format(expected * 100)} cm)"
+                return "Mics ${"%.1f".format(spacing * 100)} cm apart; your snaps match their positions ✓."
+            }
+            axisDevice = doubleArrayOf(0.0, 1.0, 0.0)
+            geometry = "WARNING snaps ${"%.1f".format(measured * 100)} cm but mic positions give ${"%.1f".format(expected * 100)} cm: channels probably processed"
+            return "Warning: your snaps measured ${"%.1f".format(measured * 100)} cm between the mics, but they are ${"%.1f".format(expected * 100)} cm apart. This mic source is probably processed, so results may be wrong. Measure again, snapping close to the very top and bottom edges."
         }
         axisDevice = doubleArrayOf(0.0, 1.0, 0.0)
         geometry = if (calibrated) "finger snaps: ${"%.1f".format(abs(spacing) * 100)} cm along the long axis" else "assumed: channel 0 bottom, channel 1 top"
