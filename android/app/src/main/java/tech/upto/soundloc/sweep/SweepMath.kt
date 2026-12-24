@@ -315,6 +315,19 @@ object SweepMath {
         }
     }
 
+    /** Median time difference t_ch0 - t_ch1 (s) and median coherence over 4096-sample windows of a still recording. */
+    fun tdoaMedian(a: FloatArray, b: FloatArray, fs: Double): Pair<Double, Double> {
+        val taus = ArrayList<Double>(); val qs = ArrayList<Double>(); val n = 4096; var i = 0
+        while (i + n <= a.size) {
+            val x0 = DoubleArray(n) { a[i + it].toDouble() }; val x1 = DoubleArray(n) { b[i + it].toDouble() }
+            val c = windowCandidates(x0, x1, fs, 0.3, 0.0, k = 1, lo = 200.0, hi = min(8000.0, fs / 2 - 1))
+            if (c.isNotEmpty()) { taus.add(c[0].cos * 0.3 / C); qs.add(lastQuality) }
+            i += n
+        }
+        fun med(v: List<Double>) = if (v.isEmpty()) Double.NaN else v.sorted()[v.size / 2]
+        return Pair(med(taus), med(qs))
+    }
+
     /** Is a stereo recording really two mics?  Both channels carry sound and they differ. */
     fun isStereo(a: FloatArray, b: FloatArray): Boolean {
         var e0 = 0.0; var e1 = 0.0; var d = 0.0

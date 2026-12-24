@@ -75,6 +75,20 @@ class AudioCapture(private val ctx: Context) {
 
     private var lastAny: DoubleArray? = null
 
+    // ---- raw recording for export: interleaved 16-bit stereo plus (frame, boot-clock nanos) pairs
+    @Volatile var rawOn = false
+    private val rawBlocks = ArrayList<ShortArray>()
+    private val rawTimes = ArrayList<LongArray>()
+    @Volatile private var rawFrames = 0L
+    fun rawReset() = synchronized(rawBlocks) { rawBlocks.clear(); rawTimes.clear(); rawFrames = 0L }
+    /** (interleaved samples, times as (frame, nanos)) of everything recorded since [rawReset] while [rawOn]. */
+    fun rawSnapshot(): Pair<ShortArray, List<LongArray>> = synchronized(rawBlocks) {
+        val n = rawBlocks.sumOf { it.size }; val out = ShortArray(n); var k = 0
+        for (b in rawBlocks) { b.copyInto(out, k); k += b.size }
+        Pair(out, ArrayList(rawTimes))
+    }
+    private val rawMaxFrames get() = 90L * fs                    // keep at most 90 s
+
     @Volatile var sweeping = false
     @Volatile var snapping = false
     /** Detect short sounds during a sweep too (clicks, knocks, scratches). */
@@ -169,11 +183,31 @@ class AudioCapture(private val ctx: Context) {
                 if (direct) report.add("    channels map directly to single mics ✓")
             }
         }
+        stereoChoices = found.sortedByDescending { it.second }.map { it.first }
         val best = found.maxByOrNull { it.second }?.first ?: return Pair(null, report)
         report.add("chosen: ${best.sourceName}, ${best.deviceName}")
         progress(report.last())
         val hi = tryHigh(best, report); progress(report.last())
         return Pair(hi ?: best, report)
+    }
+
+    /** Every source that gave two channels in the last [check], best first. */
+    @Volatile var stereoChoices: List<Choice> = emptyList()
+    /** The ultrasound line of the last [check]. */
+    @Volatile var ultrasoundNote: String? = null
+
+    /** Record [seconds] of stereo from [choice] (streaming must be stopped).  Null if it cannot open. */
+    @SuppressLint("MissingPermission")
+    fun record(choice: Choice, seconds: Double): Pair<FloatArray, FloatArray>? {
+        val r = open(choice) ?: return null
+        val n = (choice.rate * seconds).toInt(); val buf = FloatArray(2 * n); var got = 0
+        try {
+            r.startRecording(); val t0 = System.currentTimeMillis()
+            while (got < buf.size && System.currentTimeMillis() - t0 < (seconds * 1000 + 1500)) { val k = r.read(buf, got, buf.size - got, AudioRecord.READ_BLOCKING); if (k <= 0) break; got += k }
+            r.stop()
+        } catch (e: Exception) { } finally { r.release() }
+        val fr = got / 2; val skip = min(fr, choice.rate / 10)      // drop the first 100 ms
+        return Pair(FloatArray(fr - skip) { buf[2 * (it + skip)] }, FloatArray(fr - skip) { buf[2 * (it + skip) + 1] })
     }
 
     /** Can this source record two channels at 96 kHz?  Reports how much sound there is above 22 kHz. */
@@ -198,6 +232,7 @@ class AudioCapture(private val ctx: Context) {
         val ultra = 10 * log10(band(25000.0, 40000.0) + 1e-20) - 10 * log10(band(16000.0, 19000.0) + 1e-20)
         report.add("96 kHz (ultrasound): two channels ✓, room sound at 25-40 kHz is ${"%.0f".format(ultra)} dB vs 16-19 kHz " +
             if (ultra < -40) "(the mics or the system probably filter out ultrasound)" else "(ultrasound seems to pass)")
+        ultrasoundNote = if (ultra < -40) "not possible with the built-in mics (sound above about 20 kHz is filtered out, ${"%.0f".format(ultra)} dB)" else "may be possible (sound above 22 kHz gets through)"
         return hc
     }
 
@@ -224,6 +259,12 @@ class AudioCapture(private val ctx: Context) {
                 val k = r.read(buf, 0, buf.size, AudioRecord.READ_BLOCKING); if (k <= 0) continue
                 val n = k / 2
                 if (r.getTimestamp(ts, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS) { tsFrame = ts.framePosition; tsNanos = ts.nanoTime }
+                if (rawOn && rawFrames < rawMaxFrames) synchronized(rawBlocks) {
+                    val sh = ShortArray(k) { (buf[it].coerceIn(-1f, 1f) * 32767f).toInt().toShort() }
+                    // time of this block's first frame on the boot clock
+                    val nanos = if (tsFrame >= 0) tsNanos + ((w - tsFrame) * 1e9 / fs).toLong() else android.os.SystemClock.elapsedRealtimeNanos() - (n * 1e9 / fs).toLong()
+                    rawTimes.add(longArrayOf(rawFrames, nanos)); rawBlocks.add(sh); rawFrames += n
+                }
                 var e = 0.0
                 for (i in 0 until n) {
                     val a = buf[2 * i]; val b = buf[2 * i + 1]; val idx = ((w + i) % ringN).toInt()

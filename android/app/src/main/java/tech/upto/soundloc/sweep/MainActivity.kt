@@ -39,7 +39,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
-    private enum class St { PERMS, CHECK, NOMIC, CAL, READY, SWEEP, SOLVING, RESULT }
+    private enum class St { PERMS, CHECK, NOMIC, CAL, READY, SWEEP, SOLVING, RESULT, BENCH, MIC, MARK, REPORT }
     private var st = St.PERMS
 
     private lateinit var gl: GLSurfaceView
@@ -51,6 +51,17 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private lateinit var bA: Button
     private lateinit var bB: Button
     private lateinit var bC: Button
+    private lateinit var bD: Button
+    private lateinit var row2: LinearLayout
+    // ---- test bench
+    private var benchCase: Bench.Case? = null
+    private val benchTruths = ArrayList<DoubleArray>()
+    private val benchRuns = LinkedHashMap<String, MutableList<Bench.Run>>()
+    private var micRows: List<Bench.MicRow> = emptyList()
+    private var micStep = 0
+    private val micTaus = LinkedHashMap<String, DoubleArray>()
+    private val micCoh = LinkedHashMap<String, ArrayList<Double>>()
+    private val micChoice = HashMap<String, AudioCapture.Choice>()
     private lateinit var marker: MarkerView
     private val others = ArrayList<MarkerView>()
     private lateinit var heat: HeatView
@@ -80,7 +91,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private var posAny: DoubleArray? = null
     private val calTaus = ArrayList<Double>()
 
-    private class Pose(val t: Long, val pos: DoubleArray, val axis: DoubleArray)
+    private class Pose(val t: Long, val pos: DoubleArray, val axis: DoubleArray, val cam: DoubleArray = DoubleArray(3), val q: FloatArray = FloatArray(4))
     private val poses = ArrayList<Pose>()
     private val meas = ArrayList<SweepMath.Meas>()
     @Volatile private var result: SweepMath.Result? = null
@@ -118,11 +129,15 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         top.addView(reportBox, LinearLayout.LayoutParams(-1, dp(320f).toInt()))
         root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
         val bottom = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(dp(12f).toInt(), dp(12f).toInt(), dp(12f).toInt(), dp(36f).toInt())
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(12f).toInt(), dp(12f).toInt(), dp(12f).toInt(), dp(36f).toInt())
             background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(Color.argb(220, 0, 0, 0), Color.argb(0, 0, 0, 0)))
         }
-        bA = button(true); bB = button(false); bC = button(false)
-        for (b in listOf(bA, bB, bC)) bottom.addView(b, LinearLayout.LayoutParams(0, dp(56f).toInt(), 1f).apply { setMargins(dp(4f).toInt(), 0, dp(4f).toInt(), 0) })
+        bA = button(true); bB = button(false); bC = button(false); bD = button(false)
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8f).toInt(), 0, 0) }
+        for ((row, bs) in listOf(row1 to listOf(bA, bB), row2 to listOf(bC, bD)))
+            for (b in bs) row.addView(b, LinearLayout.LayoutParams(0, dp(56f).toInt(), 1f).apply { setMargins(dp(4f).toInt(), 0, dp(4f).toInt(), 0) })
+        bottom.addView(row1); bottom.addView(row2)
         val bottomBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         spectrum = SpectrumView(this) { lo, hi -> bandLo = lo; bandHi = hi; spectrum.label = bandText() }.apply { visibility = View.GONE; label = "All sounds, 0.2–8 kHz · tap a band to focus on one sound" }
         bottomBox.addView(spectrum, LinearLayout.LayoutParams(-1, dp(96f).toInt()).apply { setMargins(dp(12f).toInt(), 0, dp(12f).toInt(), 0) })
@@ -149,7 +164,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     }
 
     private fun buttons(vararg b: Pair<String, (() -> Unit)?>) {
-        val all = listOf(bA, bB, bC)
+        val all = listOf(bA, bB, bC, bD)
         for ((i, btn) in all.withIndex()) {
             val d = b.getOrNull(i)
             if (d == null) { btn.visibility = View.GONE; continue }
@@ -157,6 +172,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             btn.alpha = if (d.second != null) 1f else 0.45f
             btn.setOnClickListener { d.second?.invoke() }
         }
+        row2.visibility = if (b.size > 2) View.VISIBLE else View.GONE
     }
 
     private fun bandText() = if (bandLo <= 200.0 && bandHi <= 8000.0 && bandHi >= 7999.0) "All sounds, 0.2–8 kHz · tap a band to focus on one sound"
@@ -167,7 +183,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         st = s; following = false
         spectrum.visibility = if (s == St.READY || s == St.SWEEP) View.VISIBLE else View.GONE
         audio.events = s == St.SWEEP
-        reportBox.visibility = if (s == St.CHECK || s == St.NOMIC) View.VISIBLE else View.GONE
+        reportBox.visibility = if (s == St.CHECK || s == St.NOMIC || s == St.MIC || s == St.REPORT) View.VISIBLE else View.GONE
         audio.snapping = s == St.CAL
         audio.sweeping = s == St.SWEEP
         if (s != St.RESULT) { marker.visibility = View.GONE; others.forEach { it.visibility = View.GONE }; heat.visibility = View.GONE }
@@ -180,7 +196,23 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             St.CAL -> { calTaus.clear(); calStep(); meters.text = "" }
             St.READY -> { title.text = "Point the camera at the area"
                 sub.text = "Start the sound and keep it playing. Stand 1 to 2 m away, press Start sweep, then wave the phone in a big figure of eight, about a metre wide, tilting it as you go."
-                buttons("Start sweep" to { newSweep() }, "Measure mics again" to { show(St.CAL) }, "Mic report" to { show(St.CHECK); report.text = reportLines.joinToString("\n"); buttons("Back" to { show(St.READY) }, "Share" to { share(reportLines.joinToString("\n")) }); title.text = "Microphone report"; sub.text = "" }) }
+                benchCase = null
+                buttons("Start sweep" to { newSweep() }, "Test bench" to { show(St.BENCH) },
+                    "Mic report" to { show(St.CHECK); report.text = reportLines.joinToString("\n"); buttons("Back" to { show(St.READY) }, "Share" to { share(reportLines.joinToString("\n")) }); title.text = "Microphone report"; sub.text = "" },
+                    "Finger snaps" to { show(St.CAL) }) }
+            St.BENCH -> { benchCase = null; title.text = "Test bench"
+                sub.text = "Decides whether this phone is good enough. Play the test sounds from a laptop or a second phone: up-to-tech.github.io/soundloc/sweep/testsounds\n1. Mic physics test (also calibrates)\n2. Standard cases, about 3 runs each\n3. Report card"
+                meters.text = "Mic physics: " + (if (micRows.isEmpty()) "not run" else if (Bench.bestMic(micRows) != null) "physical ✓" else "not physical ✗") + "\n" +
+                    Bench.CASES.joinToString("\n") { c -> val rs = benchRuns[c.id].orEmpty(); "${c.title}: " + (if (rs.isEmpty()) "not run" else "${rs.size} run(s), ${rs.count { Bench.passed(c, it) }} pass") }
+                val next = Bench.CASES.firstOrNull { benchRuns[it.id].orEmpty().size < 3 } ?: Bench.CASES[0]
+                buttons("1 · Mic physics test" to { startMicTest() }, "2 · ${next.title}" to { startCase(next) },
+                    "3 · Report card" to { show(St.REPORT) }, "Back" to { show(St.READY) }) }
+            St.MIC -> {}
+            St.MARK -> {}
+            St.REPORT -> { title.text = "Report card"; sub.text = ""; meters.text = ""
+                val lines = Bench.report("", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}", micRows, benchRuns, audio.ultrasoundNote).drop(1)
+                report.text = lines.joinToString("\n")
+                buttons("Share report" to { share(lines.joinToString("\n")) }, "Back" to { show(St.BENCH) }) }
             St.SWEEP -> { title.text = "Wave the phone in a big figure of eight"; sub.text = "About a metre wide. Roll it sideways and tip it forward and back as you go."
                 buttons("Locate" to null, "Cancel" to { show(St.READY) }) }
             St.SOLVING -> { title.text = "Locating…"; sub.text = "Mapping every sound source: a few seconds."; buttons() }
@@ -379,6 +411,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     // ------------------------------------------------------------------ sweep
     private fun newSweep() {
         synchronized(meas) { meas.clear() }; synchronized(poses) { poses.clear() }; result = null; clicks = 0; orderSign = 1.0
+        audio.rawReset(); audio.rawOn = true
         show(St.SWEEP)
     }
 
@@ -406,7 +439,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     }
 
     private fun locate() {
-        show(St.SOLVING)
+        show(St.SOLVING); audio.rawOn = false
         val m = synchronized(meas) { ArrayList(meas) }
         val thin = if (m.size <= 300) m else List(300) { m[it * m.size / 300] }
         thread {
@@ -442,6 +475,8 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                         "\nThe heat map shows where sound comes from as you look around."
                 }
                 if (r != null) { heat.visibility = View.VISIBLE; startHeat() }
+                val bc = benchCase
+                if (bc != null) { benchResult(bc, r, srcs); return@runOnUiThread }
                 meters.text = ""
                 val sourceLines = if (r == null) emptyList() else srcs.mapIndexed { i, x -> "source ${i + 1}: ${"%.2f".format(SweepMath.norm(SweepMath.sub(x.point, r.centre)))} m from the sweep, ${bandName(x.band)} (${(x.bandShare * 100).roundToInt()}% of its support), strength ${(x.strength * 100).roundToInt()}%, fit ${"%.2f".format(x.fit)}" }
                 val diag = "diagnostics: median coherence ${"%.2f".format(medQ)}; best cone at the ends (|cos|>0.9) ${(edge * 100).roundToInt()}% of windows, broadside (|cos|<0.1) ${(mid * 100).roundToInt()}%; clicks $clicks; band ${if (bandLo <= 200.0 && bandHi in 7999.0..8001.0) "all" else "${bandLo.roundToInt()}-${bandHi.roundToInt()} Hz"}"
@@ -476,6 +511,146 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         } }
         gl.postDelayed(tick, 1000)
     }
+
+    // ------------------------------------------------------------------ test bench: mic physics
+    private val micPoses = listOf(
+        "Point the TOP of the phone at the speaker, 30 to 50 cm away, in line with it.",
+        "Point the BOTTOM of the phone at the speaker, same distance, in line with it.",
+        "Hold the phone upright with its SCREEN facing the speaker, same distance.")
+
+    private fun startMicTest() {
+        micStep = 0; micTaus.clear(); micCoh.clear(); micChoice.clear(); micRows = emptyList()
+        show(St.MIC); report.text = ""; micStepUi()
+    }
+
+    private fun micStepUi() {
+        val n = max(1, audio.stereoChoices.size)
+        title.text = "Mic physics test ${micStep + 1}/3"
+        sub.text = "Play Noise on the speaker. ${micPoses[micStep]} Then tap Measure and hold still for about ${(n * 1.7).roundToInt()} s while each mic source is measured."
+        meters.text = ""
+        buttons("Measure" to { measureMicPose() }, "Cancel" to { choice?.let { audio.start(it) }; show(St.BENCH) })
+    }
+
+    private fun measureMicPose() {
+        title.text = "Measuring: hold still"; buttons()
+        val step = micStep
+        thread {
+            audio.stop()
+            val cands = audio.stereoChoices.ifEmpty { listOfNotNull(choice) }
+            for (c in cands) {
+                val key = "${c.sourceName}, ${c.deviceName}" + if (c.rate > 48000) ", 96 kHz" else ""
+                val rec = audio.record(c, 1.5) ?: continue
+                val (tau, coh) = SweepMath.tdoaMedian(rec.first, rec.second, c.rate.toDouble())
+                micTaus.getOrPut(key) { DoubleArray(3) { Double.NaN } }[step] = tau
+                micCoh.getOrPut(key) { ArrayList() }.add(coh); micChoice[key] = c
+                runOnUiThread { report.append("pose ${step + 1}, $key: ${"%.1f".format(tau * 1e6)} µs, coherence ${"%.2f".format(coh)}\n") }
+            }
+            runOnUiThread {
+                micStep++
+                if (micStep < 3) { choice?.let { audio.start(it) }; micStepUi() } else finishMic()
+            }
+        }
+    }
+
+    private fun finishMic() {
+        val expected = posAny?.let { abs(it[1]) * 100 }
+        micRows = micTaus.filter { e -> e.value.none { it.isNaN() } }.map { (k, t) ->
+            Bench.MicRow(k, t[0], t[1], t[2], Bench.median(micCoh[k].orEmpty()), expected) }
+        val best = Bench.bestMic(micRows)
+        report.text = micRows.joinToString("\n") { it.line() }
+        if (best != null) {
+            val c = micChoice[best.name]!!
+            choice = c; spacing = best.spacingCm / 100; offset = best.offsetUs / 1e6; calibrated = true
+            getSharedPreferences("sweep", MODE_PRIVATE).edit().putFloat("spacing", spacing.toFloat()).putFloat("offset", offset.toFloat())
+                .putBoolean("calibrated", true).putString("calFor", "${c.sourceName}|${c.deviceName}").apply()
+            audio.start(c)
+            gl.postDelayed({ posVector = audio.pairVector; posAny = audio.pairAny ?: posAny; useGeometry() }, 600)
+            title.text = "Timing is physical ✓"
+            sub.text = "Using ${best.name}: mics ${"%.1f".format(abs(best.spacingCm))} cm apart, now calibrated. Next: the standard cases."
+        } else {
+            choice?.let { audio.start(it) }
+            title.text = "No source gives physical timing ✗"
+            sub.text = "With its built-in mics, this phone cannot measure where sounds come from. An external two-mic accessory would be needed."
+        }
+        buttons("Back to tests" to { show(St.BENCH) }, "Share" to { share((listOf("Mic physics test") + micRows.map { it.line() } + report.text.lines()).joinToString("\n")) })
+    }
+
+    // ------------------------------------------------------------------ test bench: standard cases
+    private fun startCase(c: Bench.Case) {
+        benchCase = c; benchTruths.clear(); show(St.MARK); markUi()
+    }
+
+    private fun markUi() {
+        val c = benchCase ?: return
+        title.text = "${c.title}: mark the speaker" + if (c.sources > 1) " (${benchTruths.size + 1} of ${c.sources})" else ""
+        sub.text = "${c.howTo} Hold the phone so its camera touches the speaker, then tap Mark. Moving the phone slowly first helps tracking."
+        meters.text = ""
+        buttons("Mark: camera at the speaker" to { mark() }, "Cancel" to { show(St.BENCH) })
+    }
+
+    private fun mark() {
+        val c = benchCase ?: return
+        val cam = camSnap
+        if (cam == null || !tracking) { sub.text = "Tracking is not ready: move the phone slowly over a textured surface, then try again."; return }
+        benchTruths.add(cam.copyOf())
+        if (benchTruths.size < c.sources) { markUi(); return }
+        stepBackUi()
+    }
+
+    private fun stepBackUi() {
+        val c = benchCase ?: return
+        show(St.MARK)
+        title.text = "${c.title}: step back to about ${"%.1f".format(c.distance)} m"
+        sub.text = "Face the speaker${if (c.sources > 1) "s" else ""}, keep the sound playing, tap Start sweep and sweep as usual."
+        meters.text = ""
+        buttons("Start sweep" to { newSweep() }, "Mark again" to { startCase(c) }, "Cancel" to { show(St.BENCH) })
+    }
+
+    private fun benchResult(c: Bench.Case, r: SweepMath.Result?, srcs: List<SweepMath.Source>) {
+        if (r == null) {
+            title.text = "${c.title}: no result"; sub.text = "Not enough sound heard. Check the volume, then repeat."
+            buttons("Repeat" to { stepBackUi() }, "Tests" to { show(St.BENCH) }); return
+        }
+        val found = if (srcs.isNotEmpty()) srcs.map { it.point } else listOf(r.point)
+        val run = Bench.score(benchTruths, found, r.centre, r.spread * 100, r.orderMargin)
+        benchRuns.getOrPut(c.id) { ArrayList() }.add(run)
+        val ok = Bench.passed(c, run); val n = benchRuns[c.id]!!.size
+        title.text = "${c.title}: " + (if (run.errCm.isInfinite()) "missed" else "${"%.0f".format(run.errCm)} cm, ${"%.1f".format(run.dirDeg)}°") + " → " + if (ok) "PASS" else "FAIL"
+        sub.text = "Pass mark: " + (if (c.byDirection) "direction ≤ ${c.passDeg.roundToInt()}°" else "≤ ${c.passCm.roundToInt()} cm") +
+            (if (c.simCm.isNaN()) "" else "; simulated ${"%.0f".format(c.simCm)} cm, ${"%.1f".format(c.simDeg)}°") + ". Run $n, about 3 recommended." +
+            (if (!calibrated) " Mic order from the sweep, margin ${"%.2f".format(r.orderMargin)}." else "")
+        val next = Bench.CASES.firstOrNull { benchRuns[it.id].orEmpty().size < 3 } ?: c
+        buttons("Repeat" to { stepBackUi() }, "Next: ${next.title}" to { startCase(next) },
+            "Save raw data" to { exportRun(c, r, srcs) }, "Tests" to { show(St.BENCH) })
+    }
+
+    /** Zip the last sweep's raw audio, poses and settings, and share it (see ExportWriter). */
+    private fun exportRun(c: Bench.Case?, r: SweepMath.Result?, srcs: List<SweepMath.Source>) {
+        val (samples, times) = audio.rawSnapshot()
+        if (samples.isEmpty()) { sub.text = "No raw data recorded for this sweep."; return }
+        val rows = synchronized(poses) { poses.map { ExportWriter.PoseRow(it.t, it.pos, it.axis, it.cam, it.q) } }
+        val meta = ExportWriter.json(mapOf(
+            "format" to 1, "app" to appVersion(), "phone" to "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
+            "android" to android.os.Build.VERSION.RELEASE, "source" to choice?.sourceName, "device" to choice?.deviceName, "fs" to audio.fs,
+            "window" to 4096 * audio.fs / 48000, "spacing" to spacing, "offset" to offset, "axis_device" to axisDevice, "calibrated" to calibrated,
+            "geometry" to geometry, "order_sign" to orderSign, "band" to listOf(bandLo, bandHi), "centre_offset_device" to listOf(0.0, -0.06, 0.0),
+            "case" to c?.id, "truths" to benchTruths.map { it.toList() }, "result" to r?.point?.toList(), "result_centre" to r?.centre?.toList(),
+            "order_margin" to r?.orderMargin, "flipped" to r?.flipped, "sources" to srcs.map { mapOf("point" to it.point.toList(), "band" to it.band, "strength" to it.strength) },
+            "mic_rows" to micRows.map { it.line() }, "active_mics" to audio.activeReport))
+        val f = java.io.File(cacheDir, "exports/soundloc-${c?.id ?: "sweep"}-${System.currentTimeMillis()}.zip")
+        thread {
+            try {
+                ExportWriter.write(f, samples, audio.fs, times, rows, meta)
+                val uri = ExportProvider.uri(this, f)
+                runOnUiThread {
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                        type = "application/zip"; putExtra(Intent.EXTRA_STREAM, uri); putExtra(Intent.EXTRA_TEXT, appVersion() + " raw data, " + (c?.title ?: "sweep"))
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }, "Share raw data"))
+                }
+            } catch (e: Exception) { runOnUiThread { sub.text = "Could not save: ${e.message}" } }
+        }
+    }
+
 
     private fun bandName(b: Int) = if (b in SweepMath.BAND_NAMES.indices) SweepMath.BAND_NAMES[b] else "picked band"
 
@@ -531,7 +706,8 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 sp.rotateVector(floatArrayOf(axisDevice[0].toFloat(), axisDevice[1].toFloat(), axisDevice[2].toFloat()), 0, ax, 0)  // channel 0 mic -> channel 1 mic
                 sp.rotateVector(floatArrayOf(0f, -0.06f, 0f), 0, dn, 0)   // the mics' midpoint sits about 6 cm below the camera
                 val pose = Pose(t, doubleArrayOf((cp.tx() + dn[0]).toDouble(), (cp.ty() + dn[1]).toDouble(), (cp.tz() + dn[2]).toDouble()),
-                    doubleArrayOf(ax[0].toDouble(), ax[1].toDouble(), ax[2].toDouble()))
+                    doubleArrayOf(ax[0].toDouble(), ax[1].toDouble(), ax[2].toDouble()),
+                    doubleArrayOf(cp.tx().toDouble(), cp.ty().toDouble(), cp.tz().toDouble()), floatArrayOf(sp.qx(), sp.qy(), sp.qz(), sp.qw()))
                 synchronized(poses) { poses.add(pose); if (poses.size > 3000) poses.subList(0, 1000).clear() }
                 run {
                     val proj = FloatArray(16); val view = FloatArray(16); val vp = FloatArray(16)

@@ -25,6 +25,35 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.6: test bench (is this phone good enough?)
+
+Main screen → **Test bench**. Play the test sounds from a laptop or a second phone:
+https://up-to-tech.github.io/soundloc/sweep/testsounds/ (noise, whine, hum, clicks).
+
+1. **Mic physics test (go / no-go, and the calibration).** Speaker playing Noise, 30-50 cm away:
+   top of the phone towards it, then the bottom, then the screen facing it. At each pose every
+   source that gives two channels is recorded for 1.5 s and the median time difference measured.
+   A source is *physical* when top and bottom give opposite lags matching the mics' real spacing
+   (within 2.5 cm), broadside gives no lag (within 2.5 cm) and the coherence is at least 0.3. The
+   best physical source becomes the app's source, with its spacing, mic order and channel delay.
+   No physical source: the built-in mics cannot locate sounds on this phone.
+2. **Standard cases with a known answer.** Mark the speaker by touching it with the phone's
+   camera, step back, sweep. Each run is scored against the mark:
+
+   | Case | Pass mark (median) | Simulated |
+   |---|---|---|
+   | Noise at 1 m | ≤ 10 cm | 2.4 cm |
+   | Noise at 2 m | direction ≤ 5° | 0.9° |
+   | Whine at 1 m | ≤ 15 cm | 4.2 cm |
+   | Hum at 1 m | ≤ 20 cm | 3.8 cm |
+   | Clicks at 1 m | ≤ 15 cm | – |
+   | Two sources (Noise + Whine) | both ≤ 20 cm | – |
+
+3. **Report card**: the mic physics result, each case's median against its pass mark and the
+   simulation, and a verdict per use case ("good enough for … / not for … / not tested").
+4. **Save raw data** after any test run shares a zip (audio, poses, timing, settings, truth) that
+   `python -m soundloc.replay run.zip` replays off the phone with both mic orders.
+
 ### Version 0.5: sound map
 
 - **Every sound source, not one marker.** Each window gives candidate cones in four bands (low hum
