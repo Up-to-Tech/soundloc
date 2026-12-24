@@ -25,6 +25,12 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.4.1
+
+- Everything **Share** copies (results and the mic report) starts with the app version, for
+  example `SoundLoc Sweep 0.4.1 (build 5)`; the first screen shows it too.
+- The mic check counts only mics that feed a channel, and lists active mics with no channel.
+
 ### Version 0.4
 
 - **No calibration needed.** Locate solves with both mic orders and keeps the one that fits the

@@ -163,7 +163,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         audio.sweeping = s == St.SWEEP
         if (s != St.RESULT) marker.visibility = View.GONE
         when (s) {
-            St.PERMS -> { title.text = "SoundLoc Sweep"; sub.text = "Finds a steady sound (a hum, a whine, a fan, a beeper) while you wave the phone. It needs the camera and the microphone."
+            St.PERMS -> { title.text = appVersion(); sub.text = "Finds a steady sound (a hum, a whine, a fan, a beeper) while you wave the phone. It needs the camera and the microphone."
                 meters.text = ""; buttons("Allow camera and microphone" to { askPerms() }) }
             St.CHECK -> { title.text = "Checking the microphones"; sub.text = "Keep the phone still for a few seconds."; meters.text = ""; buttons() }
             St.NOMIC -> { title.text = "No two separate microphones found"; sub.text = "This phone did not give the app its top and bottom mics as two channels. Share the report so the app can be adapted."
@@ -179,8 +179,15 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         }
     }
 
+    /** "SoundLoc Sweep 0.4.1 (build 5)": first line of everything shared, so each report names the app version. */
+    private fun appVersion(): String = try {
+        val i = packageManager.getPackageInfo(packageName, 0)
+        "SoundLoc Sweep ${i.versionName} (build ${if (android.os.Build.VERSION.SDK_INT >= 28) i.longVersionCode else @Suppress("DEPRECATION") i.versionCode.toLong()})"
+    } catch (e: Exception) { "SoundLoc Sweep (version unknown)" }
+
     private fun share(t: String) {
-        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, t) }, "Share"))
+        val text = appVersion() + "\n" + t
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }, "Share"))
     }
 
     // ------------------------------------------------------------------ permissions and AR
