@@ -25,6 +25,20 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.5: sound map
+
+- **Every sound source, not one marker.** Each window gives candidate cones in four bands (low hum
+  0.2-0.7 kHz, mid 0.7-2, whine 2-5, hiss 5-12), each weighted by that band's coherence. After
+  Locate, the app searches the whole space for distinct sources (seeded in every band, so a broad
+  hum cannot hide a sharp whine) and shows up to five, each labelled with its distance and band.
+  Simulated: a whine and a hum at different places come out as two sources, the whine within
+  about 4 cm, the hum within about 17 cm, each with the right band.
+- **Acoustic-camera heat map.** About once a second, for 18 x 36 directions through the screen,
+  the fit of a source along that direction is drawn over the camera image (yellow to red). Real
+  sources show as compact hot spots; a smear means the channel timing is not physical.
+- **Diagnostics in Share**: median coherence, how often the best cone falls at the ends or
+  broadside, clicks heard, band used, and each source's fit.
+
 ### Version 0.4.1
 
 - Everything **Share** copies (results and the mic report) starts with the app version, for

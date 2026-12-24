@@ -52,6 +52,12 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private lateinit var bB: Button
     private lateinit var bC: Button
     private lateinit var marker: MarkerView
+    private val others = ArrayList<MarkerView>()
+    private lateinit var heat: HeatView
+    @Volatile private var sources: List<SweepMath.Source> = emptyList()
+    @Volatile private var model: SweepMath.Model? = null
+    @Volatile private var vpSnap: FloatArray? = null
+    @Volatile private var camSnap: DoubleArray? = null
     private lateinit var spectrum: SpectrumView
     private var bandLo = 200.0
     private var bandHi = 8000.0
@@ -96,8 +102,11 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             setEGLConfigChooser(8, 8, 8, 8, 16, 0); setRenderer(this@MainActivity); renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
         root.addView(gl, FrameLayout.LayoutParams(-1, -1))
+        heat = HeatView(this).apply { visibility = View.GONE }
+        root.addView(heat, FrameLayout.LayoutParams(-1, -1))
+        repeat(4) { val o = MarkerView(this, Color.rgb(255, 214, 102)).apply { visibility = View.GONE }; others.add(o); root.addView(o, FrameLayout.LayoutParams(dp(200f).toInt(), dp(90f).toInt())) }
         marker = MarkerView(this).apply { visibility = View.GONE }
-        root.addView(marker, FrameLayout.LayoutParams(dp(160f).toInt(), dp(90f).toInt()))
+        root.addView(marker, FrameLayout.LayoutParams(dp(200f).toInt(), dp(90f).toInt()))
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(18f).toInt(), dp(36f).toInt(), dp(18f).toInt(), dp(14f).toInt())
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.argb(220, 0, 0, 0), Color.argb(0, 0, 0, 0)))
@@ -161,7 +170,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         reportBox.visibility = if (s == St.CHECK || s == St.NOMIC) View.VISIBLE else View.GONE
         audio.snapping = s == St.CAL
         audio.sweeping = s == St.SWEEP
-        if (s != St.RESULT) marker.visibility = View.GONE
+        if (s != St.RESULT) { marker.visibility = View.GONE; others.forEach { it.visibility = View.GONE }; heat.visibility = View.GONE }
         when (s) {
             St.PERMS -> { title.text = appVersion(); sub.text = "Finds a steady sound (a hum, a whine, a fan, a beeper) while you wave the phone. It needs the camera and the microphone."
                 meters.text = ""; buttons("Allow camera and microphone" to { askPerms() }) }
@@ -174,7 +183,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 buttons("Start sweep" to { newSweep() }, "Measure mics again" to { show(St.CAL) }, "Mic report" to { show(St.CHECK); report.text = reportLines.joinToString("\n"); buttons("Back" to { show(St.READY) }, "Share" to { share(reportLines.joinToString("\n")) }); title.text = "Microphone report"; sub.text = "" }) }
             St.SWEEP -> { title.text = "Wave the phone in a big figure of eight"; sub.text = "About a metre wide. Roll it sideways and tip it forward and back as you go."
                 buttons("Locate" to null, "Cancel" to { show(St.READY) }) }
-            St.SOLVING -> { title.text = "Locating…"; sub.text = ""; buttons() }
+            St.SOLVING -> { title.text = "Locating…"; sub.text = "Mapping every sound source: a few seconds."; buttons() }
             St.RESULT -> {}
         }
     }
@@ -360,8 +369,10 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     override fun onWindow(x0: DoubleArray, x1: DoubleArray, centreNanos: Long) {
         val p = nearestPose(centreNanos) ?: return
         val fs = audio.fs.toDouble()
-        val cands = SweepMath.windowCandidates(x0, x1, fs, spacing, offset, lo = bandLo, hi = min(bandHi, fs / 2 - 1)).map { SweepMath.Cand(it.cos * orderSign, it.w) }
-        val q = SweepMath.lastQuality
+        val picked = !(bandLo <= 200.0 && bandHi in 7999.0..8001.0)
+        val (raw, q) = if (picked) SweepMath.bandCandidates(x0, x1, fs, spacing, offset, listOf(bandLo to bandHi), listOf(-1), k = 3)
+                       else SweepMath.bandCandidates(x0, x1, fs, spacing, offset, SweepMath.BANDS, SweepMath.BANDS.indices.toList())
+        val cands = raw.map { SweepMath.Cand(it.cos * orderSign, it.w, it.band) }
         synchronized(meas) { meas.add(SweepMath.Meas(p.pos, p.axis, cands, q)) }
     }
 
@@ -405,8 +416,17 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 synchronized(meas) { val sw = SweepMath.swapped(meas); meas.clear(); meas.addAll(sw) }
                 orderSign = -orderSign
             }
+            val used = if (r != null && r.flipped) SweepMath.swapped(thin) else thin
+            val srcs = if (r != null) SweepMath.findSources(used, spacing) else emptyList()
+            val mdl = if (r != null) SweepMath.Model(used, spacing) else null
+            // diagnostics: are the channel timings physical?  Coherence and where the best cones fall
+            val qs = used.map { it.q }.sorted(); val medQ = if (qs.isEmpty()) 0.0 else qs[qs.size / 2]
+            val tops = used.mapNotNull { m -> m.cands.maxByOrNull { it.w }?.cos }
+            val edge = if (tops.isEmpty()) 0.0 else tops.count { abs(it) > 0.9 }.toDouble() / tops.size
+            val mid = if (tops.isEmpty()) 0.0 else tops.count { abs(it) < 0.1 }.toDouble() / tops.size
             runOnUiThread {
-                result = r; st = St.RESULT
+                sources = srcs; model = mdl
+                result = if (r != null && srcs.isNotEmpty()) r.copy(point = srcs[0].point) else r; st = St.RESULT
                 if (r == null) { title.text = "Not enough sound heard"; sub.text = "Make sure the sound keeps playing, then sweep again." }
                 else {
                     title.text = when { r.ambiguity > 0.8 -> "Two places fit: sweep again, wider and with more tilt"
@@ -416,10 +436,18 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                                else if (r.distance > 1.4) "Beyond about 1.5 m echoes blur the distance but the direction holds. From about 1 m away, press New sweep for the exact spot."
                                else "Uncertainty about ±${max(2, (r.spread * 100).roundToInt())} cm. Walk round it: the marker stays on the spot."
                 }
+                if (srcs.size > 1 && r != null) {
+                    title.text = "${srcs.size} sound sources found"
+                    sub.text = srcs.mapIndexed { i, x -> "${i + 1} · ${"%.1f".format(SweepMath.norm(SweepMath.sub(x.point, r.centre)))} m · ${bandName(x.band)} · ${(x.strength * 100).roundToInt()}%" }.joinToString("\n") +
+                        "\nThe heat map shows where sound comes from as you look around."
+                }
+                if (r != null) { heat.visibility = View.VISIBLE; startHeat() }
                 meters.text = ""
+                val sourceLines = if (r == null) emptyList() else srcs.mapIndexed { i, x -> "source ${i + 1}: ${"%.2f".format(SweepMath.norm(SweepMath.sub(x.point, r.centre)))} m from the sweep, ${bandName(x.band)} (${(x.bandShare * 100).roundToInt()}% of its support), strength ${(x.strength * 100).roundToInt()}%, fit ${"%.2f".format(x.fit)}" }
+                val diag = "diagnostics: median coherence ${"%.2f".format(medQ)}; best cone at the ends (|cos|>0.9) ${(edge * 100).roundToInt()}% of windows, broadside (|cos|<0.1) ${(mid * 100).roundToInt()}%; clicks $clicks; band ${if (bandLo <= 200.0 && bandHi in 7999.0..8001.0) "all" else "${bandLo.roundToInt()}-${bandHi.roundToInt()} Hz"}"
                 val summary = { (listOf(r?.let { "SoundLoc Sweep result: ${"%.2f".format(it.distance)} m from the sweep, ±${(it.spread * 100).roundToInt()} cm, ${it.used} windows, ambiguity ${"%.2f".format(it.ambiguity)}" } ?: "SoundLoc Sweep: no result",
                     "mics: ${choice?.sourceName}, ${choice?.deviceName}; spacing ${"%.1f".format(spacing * 100)} cm, offset ${"%.1f".format(offset * 1e6)} µs",
-                    "geometry: $geometry" + (r?.let { if (calibrated) "" else "; mic order from the sweep: ${if (it.flipped) "swapped" else "as listed"}, margin ${"%.2f".format(it.orderMargin)}" } ?: ""), "camera clock: ${if (frameClockIsBoot == true) "frame timestamps" else "update time"}") + audio.activeReport).joinToString("\n") }
+                    "geometry: $geometry" + (r?.let { if (calibrated) "" else "; mic order from the sweep: ${if (it.flipped) "swapped" else "as listed"}, margin ${"%.2f".format(it.orderMargin)}" } ?: ""), "camera clock: ${if (frameClockIsBoot == true) "frame timestamps" else "update time"}", diag) + sourceLines + audio.activeReport).joinToString("\n") }
                 val more = { st = St.SWEEP; audio.sweeping = true; audio.events = true; result = null; marker.visibility = View.GONE; spectrum.visibility = View.VISIBLE; title.text = "Keep sweeping"; sub.text = "New windows are added to the earlier ones." }
                 if (r == null) buttons("Sweep more" to more, "New sweep" to { newSweep() }, "Share" to { share(summary()) })
                 else buttons("Follow" to { startFollow() }, "Sweep more" to more, "Share" to { share(summary()) })
@@ -447,6 +475,33 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             }
         } }
         gl.postDelayed(tick, 1000)
+    }
+
+    private fun bandName(b: Int) = if (b in SweepMath.BAND_NAMES.indices) SweepMath.BAND_NAMES[b] else "picked band"
+
+    /** Acoustic-camera view: about once a second, the fit of a source along each screen direction, shown as heat. */
+    private val heatCols = 18; private val heatRows = 36
+    private fun startHeat() {
+        val tick = object : Runnable { override fun run() {
+            if (st != St.RESULT) { heat.visibility = View.GONE; return }
+            val m = model; val vp = vpSnap; val cam = camSnap
+            if (m == null || vp == null || cam == null) { gl.postDelayed(this, 500); return }
+            val norm = sources.firstOrNull()?.fit ?: 0.3
+            thread {
+                val inv = FloatArray(16); Matrix.invertM(inv, 0, vp, 0)
+                val dists = doubleArrayOf(0.25, 0.4, 0.6, 0.85, 1.2, 1.7, 2.4, 3.4, 5.0)
+                val v = FloatArray(heatCols * heatRows)
+                for (j in 0 until heatRows) for (i in 0 until heatCols) {
+                    val nx = -1f + (i + 0.5f) * 2f / heatCols; val ny = 1f - (j + 0.5f) * 2f / heatRows
+                    val far = FloatArray(4); Matrix.multiplyMV(far, 0, inv, 0, floatArrayOf(nx, ny, 1f, 1f), 0)
+                    val dir = SweepMath.unit(doubleArrayOf(far[0] / far[3] - cam[0], far[1] / far[3] - cam[1], far[2] / far[3] - cam[2]))
+                    var best = 0.0; for (d in dists) best = max(best, m.at(SweepMath.add(cam, SweepMath.scl(dir, d))))
+                    v[j * heatCols + i] = (best / norm).toFloat()
+                }
+                runOnUiThread { if (st == St.RESULT) { heat.set(v, heatCols, heatRows); gl.postDelayed(this, 900) } }
+            }
+        } }
+        gl.post(tick)
     }
 
     // ------------------------------------------------------------------ GL thread
@@ -478,6 +533,11 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 val pose = Pose(t, doubleArrayOf((cp.tx() + dn[0]).toDouble(), (cp.ty() + dn[1]).toDouble(), (cp.tz() + dn[2]).toDouble()),
                     doubleArrayOf(ax[0].toDouble(), ax[1].toDouble(), ax[2].toDouble()))
                 synchronized(poses) { poses.add(pose); if (poses.size > 3000) poses.subList(0, 1000).clear() }
+                run {
+                    val proj = FloatArray(16); val view = FloatArray(16); val vp = FloatArray(16)
+                    cam.getProjectionMatrix(proj, 0, 0.05f, 100f); cam.getViewMatrix(view, 0); Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
+                    vpSnap = vp; camSnap = doubleArrayOf(cp.tx().toDouble(), cp.ty().toDouble(), cp.tz().toDouble())
+                }
                 result?.let { r -> project(cam, r, pose.pos) }
             }
             val nowMs = SystemClock.uptimeMillis()
@@ -501,19 +561,35 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             sx = (vw / 2 + Math.cos(a) * (vw / 2 - dp(80f))).toFloat(); sy = (vh / 2 - Math.sin(a) * (vh / 2 - dp(160f))).toFloat()
             arrow = when { Math.cos(a) > 0.5 -> "→ "; Math.cos(a) < -0.5 -> "← "; Math.sin(a) > 0 -> "↑ "; else -> "↓ " }
         }
+        // the other sources: shown only when on screen
+        val srcs = sources; val extra = ArrayList<Triple<Int, Float, Float>>(); val extraLab = ArrayList<String>()
+        for (k in 1 until min(srcs.size, 5)) {
+            val q = floatArrayOf(srcs[k].point[0].toFloat(), srcs[k].point[1].toFloat(), srcs[k].point[2].toFloat(), 1f); val cc = FloatArray(4)
+            Matrix.multiplyMV(cc, 0, vp, 0, q, 0)
+            if (cc[3] > 0 && abs(cc[0] / cc[3]) < 0.95 && abs(cc[1] / cc[3]) < 0.95) {
+                extra.add(Triple(k - 1, (cc[0] / cc[3] + 1) / 2 * vw, (1 - cc[1] / cc[3]) / 2 * vh))
+                val dk = SweepMath.norm(SweepMath.sub(srcs[k].point, at))
+                extraLab.add("${k + 1} · " + (if (dk < 1) "${(dk * 100).roundToInt()} cm" else "%.1f m".format(dk)))
+            }
+        }
+        val first = if (srcs.size > 1) "1 · " else ""
         runOnUiThread {
             if (st != St.RESULT) return@runOnUiThread
-            marker.set(arrow + lab, onScreen); marker.visibility = View.VISIBLE
+            marker.set(arrow + first + lab, onScreen); marker.visibility = View.VISIBLE
             marker.translationX = sx - marker.width / 2f; marker.translationY = sy - 70f
+            val shown = HashSet<Int>()
+            for ((n, e) in extra.withIndex()) { val o = others[e.first]; shown.add(e.first)
+                o.set(extraLab[n], true); o.visibility = View.VISIBLE; o.translationX = e.second - o.width / 2f; o.translationY = e.third - 70f }
+            for (k in others.indices) if (k !in shown) others[k].visibility = View.GONE
         }
     }
 }
 
 /** The orange ring and its distance label, or an edge arrow when the sound is off screen. */
-class MarkerView(c: Context) : View(c) {
+class MarkerView(c: Context, col: Int = Color.rgb(255, 138, 76)) : View(c) {
     private var label = ""; private var ring = true
-    private val pr = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 8f; color = Color.rgb(255, 138, 76) }
-    private val pf = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(90, 255, 138, 76) }
+    private val pr = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 8f; color = col }
+    private val pf = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(90, Color.red(col), Color.green(col), Color.blue(col)) }
     private val pt = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 44f; typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER }
     private val pb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(190, 0, 0, 0) }
     fun set(l: String, r: Boolean) { if (l != label || r != ring) { label = l; ring = r; invalidate() } }
@@ -560,5 +636,23 @@ class SpectrumView(c: Context, private val onPick: (Double, Double) -> Unit) : V
             c.drawRect(i * bw + 2, 44f + h * (1 - v), (i + 1) * bw - 2, height.toFloat() - 4, p)
         }
         c.drawText(label, 16f, 34f, tp)
+    }
+}
+
+/** The acoustic-camera layer: each cell's colour is how well a source in that direction explains the sweep. */
+class HeatView(c: Context) : View(c) {
+    private var v = FloatArray(0); private var cols = 1; private var rows = 1
+    private val p = Paint()
+    fun set(values: FloatArray, c: Int, r: Int) { v = values; cols = c; rows = r; invalidate() }
+    override fun onDraw(c: Canvas) {
+        if (v.isEmpty()) return
+        val cw = width.toFloat() / cols; val ch = height.toFloat() / rows
+        for (j in 0 until rows) for (i in 0 until cols) {
+            val x = v[j * cols + i]; if (x < 0.4f) continue
+            val t = ((x - 0.4f) / 0.6f).coerceIn(0f, 1f)
+            // yellow -> orange -> red as the fit rises, more opaque near the best source
+            p.color = Color.argb((60 + 120 * t).toInt(), 255, (214 - 170 * t).toInt(), (102 - 80 * t).toInt())
+            c.drawRect(i * cw, j * ch, (i + 1) * cw, (j + 1) * ch, p)
+        }
     }
 }

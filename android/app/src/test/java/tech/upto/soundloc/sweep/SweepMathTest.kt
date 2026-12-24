@@ -38,7 +38,7 @@ class SweepMathTest {
 
     /** Simulate windows; the measurements use [useAxis] (default: the true axis). */
     private fun sweep(srcs: List<Src>, pairDevice: DoubleArray = doubleArrayOf(0.0, 0.15, 0.0), N: Int = 120,
-                      lo: Double = 200.0, hi: Double = 8000.0, flipAxis: Boolean = false): List<SweepMath.Meas> {
+                      lo: Double = 200.0, hi: Double = 8000.0, flipAxis: Boolean = false, bands: Boolean = false): List<SweepMath.Meas> {
         val fs = 48000.0; val n = 4096; val sp = V.norm(pairDevice); val P = path(N, pairDevice)
         val out = ArrayList<SweepMath.Meas>()
         for (i in 0 until N) {
@@ -63,8 +63,8 @@ class SweepMathTest {
             val x0 = DoubleArray(n) { re[0][it + n / 2] }; val x1 = DoubleArray(n) { re[1][it + n / 2] }
             val sd = sqrt(x0.sumOf { it * it } / n) * 0.1
             for (k in 0 until n) { x0[k] += g() * sd; x1[k] += g() * sd }
-            val cands = V.windowCandidates(x0, x1, fs, sp, 0.0, lo = lo, hi = hi)
-            val q = V.lastQuality
+            val (cands, q) = if (bands) V.bandCandidates(x0, x1, fs, sp, 0.0, V.BANDS, V.BANDS.indices.toList())
+                             else Pair(V.windowCandidates(x0, x1, fs, sp, 0.0, lo = lo, hi = hi), V.lastQuality)
             val pn = V.add(mid, doubleArrayOf(g() * 0.01, g() * 0.01, g() * 0.01))
             val an = V.unit(V.add(if (flipAxis) V.scl(a, -1.0) else a, V.scl(doubleArrayOf(g(), g(), g()), PI / 180)))
             out.add(SweepMath.Meas(pn, an, cands, q))
@@ -114,6 +114,22 @@ class SweepMathTest {
         seed = 4243L
         val ok = V.solveEitherOrder(sweep(listOf(Src(target, 200.0, 8000.0, 1.0))), 0.15)!!
         assertTrue(!ok.flipped); assertTrue(err(ok, target) < 0.08)
+    }
+
+    @Test fun soundMapFindsTwoSourcesWithTheirBands() {
+        seed = 777L
+        val hum = doubleArrayOf(-1.0, 0.5, -1.2)
+        val meas = sweep(listOf(Src(target, 2500.0, 4500.0, 1.0), Src(hum, 250.0, 650.0, 1.0)), N = 160, bands = true)
+        val srcs = V.findSources(meas, 0.15)
+        for ((i, x) in srcs.withIndex()) println("map source ${i + 1}: ${x.point.joinToString { "%.2f".format(it) }}, ${V.BAND_NAMES.getOrElse(x.band) { "?" }}, strength ${"%.2f".format(x.strength)}")
+        val w = srcs.firstOrNull { V.norm(V.sub(it.point, target)) < 0.15 }
+        val h = srcs.firstOrNull { V.norm(V.sub(it.point, hum)) < 0.35 }
+        assertTrue("whine found", w != null && w.band == 2)
+        assertTrue("hum found", h != null && h.band == 0)
+        // the heat map's cost: 18 x 36 directions x 9 distances
+        val M = SweepMath.Model(meas, 0.15); val t0 = System.nanoTime(); var acc = 0.0
+        for (k in 0 until 18 * 36 * 9) acc += M.at(doubleArrayOf(k * 1e-4, 1.0, -1.0))
+        println("heat map: ${(System.nanoTime() - t0) / 1_000_000} ms on this machine for ${meas.size} windows")
     }
 
     @Test fun pickTheSoundIgnoresALouderNoiseElsewhere() {

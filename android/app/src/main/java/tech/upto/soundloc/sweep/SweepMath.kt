@@ -10,7 +10,8 @@ import kotlin.math.*
 object SweepMath {
     const val C = 343.0
 
-    data class Cand(val cos: Double, val w: Double)
+    /** A candidate cosine with its weight, and the frequency band (index in [BANDS]) it came from, or -1. */
+    data class Cand(val cos: Double, val w: Double, val band: Int = -1)
     /** One measurement: where the mics were, the channel-0 -> channel-1 axis, the candidate cosines, and a quality 0..1. */
     data class Meas(val pos: DoubleArray, val axis: DoubleArray, val cands: List<Cand>, val q: Double = 1.0)
     data class Result(val point: DoubleArray, val distance: Double, val spread: Double,
@@ -131,25 +132,26 @@ object SweepMath {
     fun norm(a: DoubleArray) = sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
     fun unit(a: DoubleArray) = scl(a, 1 / norm(a))
 
-    private class Rows(val b: Array<DoubleArray>, val t: Array<DoubleArray>, val c: Array<DoubleArray>,
+    private class Rows(val bd: Array<IntArray>, val b: Array<DoubleArray>, val t: Array<DoubleArray>, val c: Array<DoubleArray>,
                        val w: Array<DoubleArray>, val pos: Array<DoubleArray>, val q: DoubleArray, val s2: Double)
 
     private fun prepare(meas: List<Meas>, spacing: Double, centreOffset: Double): Rows {
         val keep = meas.filter { it.cands.isNotEmpty() }; val s = abs(spacing) / 2
         val b = ArrayList<DoubleArray>(); val t = ArrayList<DoubleArray>(); val c = ArrayList<DoubleArray>()
-        val w = ArrayList<DoubleArray>(); val p = ArrayList<DoubleArray>(); val q = ArrayList<Double>()
+        val w = ArrayList<DoubleArray>(); val p = ArrayList<DoubleArray>(); val q = ArrayList<Double>(); val bd = ArrayList<IntArray>()
         for (m in keep) {
             val a = unit(m.axis); val mid = add(m.pos, scl(a, centreOffset)); val top = m.cands.maxOf { it.w }
             b.add(sub(mid, scl(a, s))); t.add(add(mid, scl(a, s)))
             c.add(m.cands.map { it.cos }.toDoubleArray()); w.add(m.cands.map { it.w / top }.toDoubleArray()); p.add(m.pos); q.add(m.q)
+            bd.add(m.cands.map { it.band }.toIntArray())
         }
         // Weight windows by coherence, relative to the best ones, so echo-dominated moments count less.
         val qs = q.toDoubleArray(); val qref = qs.sortedDescending().let { if (it.isEmpty()) 1.0 else it[it.size / 5] }.coerceAtLeast(1e-6)
         for (i in qs.indices) qs[i] = (qs[i] / qref).coerceIn(0.05, 1.0)
-        return Rows(b.toTypedArray(), t.toTypedArray(), c.toTypedArray(), w.toTypedArray(), p.toTypedArray(), qs, abs(spacing))
+        return Rows(bd.toTypedArray(), b.toTypedArray(), t.toTypedArray(), c.toTypedArray(), w.toTypedArray(), p.toTypedArray(), qs, abs(spacing))
     }
 
-    private fun score(P: Rows, idx: IntArray, x: DoubleArray, sigma: Double): Double {
+    private fun score(P: Rows, idx: IntArray, x: DoubleArray, sigma: Double, band: Int = -2): Double {
         val k = 1 / (2 * sigma * sigma); var s = 0.0
         for (r in idx) {
             val b = P.b[r]; val t = P.t[r]
@@ -157,7 +159,8 @@ object SweepMath {
             val dt = sqrt((x[0] - t[0]).pow(2) + (x[1] - t[1]).pow(2) + (x[2] - t[2]).pow(2))
             val pred = (db - dt) / P.s2; var best = 0.0
             val c = P.c[r]; val w = P.w[r]
-            for (q in c.indices) { val e = pred - c[q]; val v = w[q] * exp(-e * e * k); if (v > best) best = v }
+            val bd = P.bd[r]
+            for (q in c.indices) { if (band != -2 && bd[q] != band) continue; val e = pred - c[q]; val v = w[q] * exp(-e * e * k); if (v > best) best = v }
             s += P.q[r] * best
         }
         return s
@@ -246,6 +249,70 @@ object SweepMath {
             val b = nelderMead({ -score(P, idx, it, sigma) }, r.first, 0.03, 200); val d = sub(b.first, r.first); ss += d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
         }
         return Result(r.first, norm(sub(r.first, centre)), 2 * sqrt(ss / 6), 0.0, n, centre)
+    }
+
+    /** Frequency bands for the sound map: low hum, mid, whine, hiss. */
+    val BANDS = listOf(200.0 to 700.0, 700.0 to 2000.0, 2000.0 to 5000.0, 5000.0 to 12000.0)
+    val BAND_NAMES = listOf("low hum, 0.2-0.7 kHz", "mid, 0.7-2 kHz", "whine, 2-5 kHz", "hiss, 5-12 kHz")
+
+    /** Candidates in each band separately, so sounds in different bands each get their own cones.
+     *  Weight = that band's coherence, so a band carrying a clean sound counts more.  Returns (cands, best coherence). */
+    fun bandCandidates(x0: DoubleArray, x1: DoubleArray, fs: Double, spacing: Double, offset: Double,
+                       bands: List<Pair<Double, Double>>, bandIds: List<Int>, k: Int = 2): Pair<List<Cand>, Double> {
+        val out = ArrayList<Cand>(); var bestQ = 0.0
+        for ((i, b) in bands.withIndex()) {
+            val hi = min(b.second, fs / 2 - 1); if (hi <= b.first + 50) continue
+            val c = windowCandidates(x0, x1, fs, spacing, offset, k = k, lo = b.first, hi = hi)
+            val q = lastQuality; bestQ = max(bestQ, q)
+            if (q < 0.05) continue
+            val top = c.maxOfOrNull { it.w } ?: continue
+            for (cd in c) out.add(Cand(cd.cos, q * cd.w / top, bandIds[i]))
+        }
+        return Pair(out, bestQ)
+    }
+
+    /** The sweep's fit at any point: how well a source there explains all the windows. */
+    class Model(meas: List<Meas>, spacing: Double, centreOffset: Double = 0.0, val sigma: Double = 0.05) {
+        private val P = prepare(meas, spacing, centreOffset)
+        private val all = IntArray(P.b.size) { it }
+        val rows get() = P.b.size
+        val total = P.q.sum().coerceAtLeast(1e-9)
+        val centre: DoubleArray = run { var c = doubleArrayOf(0.0, 0.0, 0.0); for (p in P.pos) c = add(c, scl(p, 1.0 / max(1, P.pos.size))); c }
+        /** 0..1: share of the windows a source at [x] explains. */
+        fun at(x: DoubleArray, s: Double = sigma) = score(P, all, x, s) / total
+        fun inBand(x: DoubleArray, band: Int, s: Double = sigma) = score(P, all, x, s, band) / total
+    }
+
+    data class Source(val point: DoubleArray, val fit: Double, val strength: Double, val band: Int, val bandShare: Double)
+
+    /** All the distinct sound sources the sweep supports, strongest first (up to [maxN]). */
+    fun findSources(meas: List<Meas>, spacing: Double, maxN: Int = 5, rMax: Double = 8.0): List<Source> {
+        val M = Model(meas, spacing)
+        if (M.rows < 6) return emptyList()
+        val U = sphere(900); val nR = 24
+        val pts = ArrayList<DoubleArray>(U.size * nR)
+        for (i in 0 until nR) { val r = 0.15 * (rMax / 0.15).pow(i / (nR - 1.0)); for (u in U) pts.add(add(M.centre, scl(u, r))) }
+        // Seeds from each band on its own, then from all bands: a broad low hum must not crowd out a sharp whine.
+        val seeds = ArrayList<DoubleArray>()
+        fun seedFrom(score: (DoubleArray) -> Double, n: Int) {
+            val sc = pts.map { Pair(score(it), it) }.sortedByDescending { it.first }
+            var added = 0
+            for ((v, x) in sc) { if (v <= 0) break; if (seeds.all { norm(sub(it, x)) > 0.5 }) { seeds.add(x); added++ }; if (added == n) break }
+        }
+        seedFrom({ M.at(it, M.sigma * 2) }, 6)
+        for (b in BANDS.indices) seedFrom({ M.inBand(it, b, M.sigma * 2) }, 3)
+        val found = ArrayList<Pair<Double, DoubleArray>>()
+        for (s0 in seeds) {
+            val r = nelderMead({ if (norm(sub(it, M.centre)) > rMax) 0.0 else -M.at(it) }, s0, 0.05, 500)
+            if (found.none { norm(sub(it.second, r.first)) < 0.4 }) found.add(Pair(-r.second, r.first))
+        }
+        found.sortByDescending { it.first }
+        val best = found.firstOrNull()?.first ?: return emptyList()
+        return found.filter { it.first >= 0.4 * best && it.first > 0.08 }.take(maxN).map { (f, x) ->
+            val shares = BANDS.indices.map { M.inBand(x, it) }
+            val b = shares.indices.maxByOrNull { shares[it] } ?: -1
+            Source(x, f, f / best, if (shares.isEmpty() || shares[b] <= 0) -1 else b, if (b >= 0) shares[b] / max(1e-9, shares.sum()) else 0.0)
+        }
     }
 
     /** Is a stereo recording really two mics?  Both channels carry sound and they differ. */
