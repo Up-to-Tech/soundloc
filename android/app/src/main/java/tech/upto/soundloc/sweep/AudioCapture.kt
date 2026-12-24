@@ -56,7 +56,9 @@ class AudioCapture(private val ctx: Context) {
             for (m in r.activeMicrophones) {
                 val p = m.position
                 val known = known(p)
-                if (known && seen.add(m.id)) anyPos.add(doubleArrayOf(p.x.toDouble(), p.y.toDouble(), p.z.toDouble()))
+                // only mics that feed a channel count, once each (Samsung can list extra active mics with no channel)
+                if (known && m.channelMapping.isNotEmpty() && seen.add(m.id)) anyPos.add(doubleArrayOf(p.x.toDouble(), p.y.toDouble(), p.z.toDouble()))
+                if (m.channelMapping.isEmpty()) lines.add("active, no channel: mic ${m.id} '${m.description}'" + if (known) " at x ${"%.3f".format(p.x)} y ${"%.3f".format(p.y)}" else "")
                 for (cm in m.channelMapping) {
                     val direct = cm.second == MicrophoneInfo.CHANNEL_MAPPING_DIRECT
                     lines.add("channel ${cm.first}: mic ${m.id} '${m.description}', ${if (direct) "direct" else "processed"}, " +
