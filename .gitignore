@@ -6,3 +6,6 @@ soundloc.json
 finder.json
 *.wav
 .pytest_cache/
+
+# the test bench's standard sounds are part of the site
+!docs/sweep/testsounds/*.wav
