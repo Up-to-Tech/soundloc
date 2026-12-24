@@ -14,7 +14,8 @@ object SweepMath {
     /** One measurement: where the mics were, the channel-0 -> channel-1 axis, the candidate cosines, and a quality 0..1. */
     data class Meas(val pos: DoubleArray, val axis: DoubleArray, val cands: List<Cand>, val q: Double = 1.0)
     data class Result(val point: DoubleArray, val distance: Double, val spread: Double,
-                      val ambiguity: Double, val used: Int, val centre: DoubleArray)
+                      val ambiguity: Double, val used: Int, val centre: DoubleArray, val score: Double = 0.0,
+                      val flipped: Boolean = false, val orderMargin: Double = 0.0)
 
     fun fft(re: DoubleArray, im: DoubleArray, inv: Boolean) {
         val n = re.size
@@ -213,7 +214,20 @@ object SweepMath {
             val idx = IntArray(n) { min(n - 1, (rnd() * n).toInt()) }
             val r = nelderMead({ neg(idx, it) }, x, 0.03, 300); val d = sub(r.first, x); ss += d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
         }
-        return Result(x, norm(sub(x, centre)), 2 * sqrt(ss / 10), amb, n, centre)
+        return Result(x, norm(sub(x, centre)), 2 * sqrt(ss / 10), amb, n, centre, top / P.q.sum())
+    }
+
+    /** The same measurements with the two mics swapped: every cosine changes sign. */
+    fun swapped(meas: List<Meas>) = meas.map { m -> Meas(m.pos, m.axis, m.cands.map { Cand(-it.cos, it.w) }, m.q) }
+
+    /** Solve with both mic orders and keep the one that fits the sweep better (no calibration needed).
+     *  orderMargin: how much better, 0..1; under ~0.1 the order is unclear. */
+    fun solveEitherOrder(meas: List<Meas>, spacing: Double, centreOffset: Double = 0.0): Result? {
+        val a = solve(meas, spacing, centreOffset = centreOffset)
+        val b = solve(swapped(meas), spacing, centreOffset = centreOffset)
+        if (a == null || b == null) return a ?: b?.copy(flipped = true)
+        val hi = max(a.score, b.score); val margin = if (hi > 0) abs(a.score - b.score) / hi else 0.0
+        return if (b.score > a.score) b.copy(flipped = true, orderMargin = margin) else a.copy(orderMargin = margin)
     }
 
     /** Follow mode: refine an earlier answer from recent windows only, no grid search.  Null if they do not fit. */

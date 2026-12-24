@@ -104,6 +104,18 @@ class SweepMathTest {
         assertTrue("a swapped pair must not look right", ang > 90)
     }
 
+    @Test fun sweepDecidesTheMicOrder() {
+        // Mics taken the wrong way round, no calibration: trying both orders must find the right one.
+        seed = 4242L
+        val meas = sweep(listOf(Src(target, 200.0, 8000.0, 1.0)), flipAxis = true)
+        val r = V.solveEitherOrder(meas, 0.15)!!
+        println("either order: flipped ${r.flipped}, margin ${"%.2f".format(r.orderMargin)}, error ${"%.1f".format(err(r, target) * 100)} cm")
+        assertTrue(r.flipped); assertTrue(r.orderMargin > 0.1); assertTrue(err(r, target) < 0.08)
+        seed = 4243L
+        val ok = V.solveEitherOrder(sweep(listOf(Src(target, 200.0, 8000.0, 1.0))), 0.15)!!
+        assertTrue(!ok.flipped); assertTrue(err(ok, target) < 0.08)
+    }
+
     @Test fun pickTheSoundIgnoresALouderNoiseElsewhere() {
         val other = doubleArrayOf(-1.2, 0.6, -0.8)
         val srcs = listOf(Src(target, 2500.0, 4500.0, 1.0), Src(other, 200.0, 1800.0, 2.0))

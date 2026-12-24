@@ -121,6 +121,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         root.addView(bottomBox, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
         val p = getSharedPreferences("sweep", MODE_PRIVATE)
+        if (p.getInt("version", 0) < 4) p.edit().clear().putInt("version", 4).apply()   // calibrations from 0.1-0.3 may be wrong
         spacing = p.getFloat("spacing", 0.15f).toDouble(); offset = p.getFloat("offset", 0f).toDouble()
         calibrated = p.getBoolean("calibrated", false)
         if (calibrated) geometry = "finger snaps: ${"%.1f".format(abs(spacing) * 100)} cm along the long axis"
@@ -167,10 +168,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             St.CHECK -> { title.text = "Checking the microphones"; sub.text = "Keep the phone still for a few seconds."; meters.text = ""; buttons() }
             St.NOMIC -> { title.text = "No two separate microphones found"; sub.text = "This phone did not give the app its top and bottom mics as two channels. Share the report so the app can be adapted."
                 buttons("Share the report" to { share(reportLines.joinToString("\n")) }, "Check again" to { runCheck() }) }
-            St.CAL -> { calTaus.clear(); title.text = "Snap your fingers just above the top of the phone"
-                sub.text = "Hold it upright, about 10 cm away. Twice above, then twice below. This measures the two mics once."; meters.text = ""
-                if (posVector != null) buttons("Skip: use the mic positions" to { useGeometry(); show(St.READY) })
-                else buttons() }
+            St.CAL -> { calTaus.clear(); calStep(); meters.text = "" }
             St.READY -> { title.text = "Point the camera at the area"
                 sub.text = "Start the sound and keep it playing. Stand 1 to 2 m away, press Start sweep, then wave the phone in a big figure of eight, about a metre wide, tilting it as you go."
                 buttons("Start sweep" to { newSweep() }, "Measure mics again" to { show(St.CAL) }, "Mic report" to { show(St.CHECK); report.text = reportLines.joinToString("\n"); buttons("Back" to { show(St.READY) }, "Share" to { share(reportLines.joinToString("\n")) }); title.text = "Microphone report"; sub.text = "" }) }
@@ -272,7 +270,13 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             geometry = "WARNING snaps ${"%.1f".format(measured * 100)} cm but mic positions give ${"%.1f".format(expected * 100)} cm: channels probably processed"
             return "Warning: your snaps measured ${"%.1f".format(measured * 100)} cm between the mics, but they are ${"%.1f".format(expected * 100)} cm apart. This mic source is probably processed, so results may be wrong. Measure again, snapping close to the very top and bottom edges."
         }
+        if (pa != null && !calibrated) {
+            axisDevice = SweepMath.unit(pa); spacing = SweepMath.norm(pa); offset = 0.0
+            geometry = "mic positions, ${"%.1f".format(spacing * 100)} cm; mic order decided by the sweep"
+            return "Mics ${"%.1f".format(spacing * 100)} cm apart; the sweep will decide which is which."
+        }
         axisDevice = doubleArrayOf(0.0, 1.0, 0.0)
+        if (!calibrated) { spacing = 0.15; offset = 0.0 }
         geometry = if (calibrated) "finger snaps: ${"%.1f".format(abs(spacing) * 100)} cm along the long axis" else "assumed: channel 0 bottom, channel 1 top"
         return if (calibrated) "Mics measured: ${"%.1f".format(abs(spacing) * 100)} cm apart." else ""
     }
@@ -282,43 +286,65 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
 
     override fun onSpectrum(db: FloatArray, fs: Int) { runOnUiThread { spectrum.update(db, fs) } }
 
+    // ---- calibration, paced by the user: tap, then snap; the loudest sound in the next 3 s counts
+    @Volatile private var calUntil = 0L
+    @Volatile private var calBest = Double.NaN
+    @Volatile private var calBestE = 0.0
+    private val calNames = listOf("above the top", "above the top again", "below the bottom", "below the bottom again")
+    private fun calStep() {
+        val k = calTaus.size
+        title.text = "Optional: measure the mics (${k}/4)"
+        sub.text = "Hold the phone upright. Tap the button, then snap your fingers about 10 cm ${calNames[k]} of the phone, in line with it. Or skip: the app then decides the mic order from your sweep."
+        buttons("Tap, then snap ${calNames[k]}" to { startCalWindow() }, "Skip" to { calibrated = false; useGeometry(); show(St.READY) })
+    }
+    private fun startCalWindow() {
+        calBest = Double.NaN; calBestE = 0.0; calUntil = SystemClock.elapsedRealtime() + 3000
+        title.text = "Snap now, ${calNames[calTaus.size]}"; buttons()
+        gl.postDelayed({
+            calUntil = 0L
+            if (calBest.isNaN()) { sub.text = "No snap heard. Try again, a little louder."; calStep(); return@postDelayed }
+            calTaus.add(calBest)
+            if (calTaus.size < 4) { calStep(); return@postDelayed }
+            finishCal()
+        }, 3000)
+    }
+
     override fun onSnap(a: DoubleArray, b: DoubleArray, na: DoubleArray, nb: DoubleArray, onsetNanos: Long) {
         val tau = SweepMath.snapTdoa(a, b, na, nb, audio.fs.toDouble())
+        if (st == St.CAL) {
+            if (SystemClock.elapsedRealtime() < calUntil) { val e = a.sumOf { it * it } + b.sumOf { it * it }; if (e > calBestE) { calBestE = e; calBest = tau } }
+            return
+        }
         if (audio.sweeping) {
             // A click, knock or scratch during the sweep: its first arrival, before any echo, gives a clean cone.
             val p = nearestPose(onsetNanos) ?: return
-            val c = SweepMath.C * (tau - offset) / spacing
+            val c = orderSign * SweepMath.C * (tau - offset) / spacing
             if (abs(c) <= 1.05) synchronized(meas) { meas.add(SweepMath.Meas(p.pos, p.axis, listOf(SweepMath.Cand(c.coerceIn(-1.0, 1.0), 1.0)), 1.0)) }
             clicks++
             return
         }
-        runOnUiThread {
-            if (st != St.CAL) return@runOnUiThread
-            calTaus.add(tau)
-            when (calTaus.size) {
-                1 -> sub.text = "Once more above the top."
-                2 -> { title.text = "Now snap just below the bottom of the phone"; sub.text = "Twice, about 10 cm below it." }
-                3 -> sub.text = "Once more below the bottom."
-                else -> {
-                    val top = (calTaus[0] + calTaus[1]) / 2; val bot = (calTaus[2] + calTaus[3]) / 2
-                    val sp = SweepMath.C * (top - bot) / 2; val off = (top + bot) / 2
-                    if (abs(sp) < 0.04 || abs(sp) > 0.3) {
-                        calTaus.clear(); title.text = "That did not work, try again"
-                        sub.text = "Measured spacing ${"%.1f".format(sp * 100)} cm. Snap close to the edge, in line with the phone, starting above the top."
-                    } else {
-                        spacing = sp; offset = off; calibrated = true
-                        val c = choice!!
-                        getSharedPreferences("sweep", MODE_PRIVATE).edit().putFloat("spacing", sp.toFloat()).putFloat("offset", off.toFloat())
-                            .putBoolean("calibrated", true).putString("calFor", "${c.sourceName}|${c.deviceName}").apply()
-                        val note = useGeometry()
-                        show(St.READY); sub.text = note + " " + sub.text
-                    }
-                }
-            }
+    }
+
+    private fun finishCal() {
+        val top = (calTaus[0] + calTaus[1]) / 2; val bot = (calTaus[2] + calTaus[3]) / 2
+        val sp = SweepMath.C * (top - bot) / 2; val off = (top + bot) / 2
+        val agree = abs(calTaus[0] - calTaus[1]) * SweepMath.C < 0.03 && abs(calTaus[2] - calTaus[3]) * SweepMath.C < 0.03
+        if (abs(sp) < 0.04 || abs(sp) > 0.3 || !agree) {
+            calTaus.clear(); title.text = "That did not work"
+            sub.text = "Measured ${"%.1f".format(sp * 100)} cm${if (!agree) ", and the two snaps on one side disagree" else ""}. Snap close to the very edge, in line with the phone. Or skip." 
+            buttons("Try again" to { calStep() }, "Skip" to { calibrated = false; useGeometry(); show(St.READY) }); return
         }
+        spacing = sp; offset = off; calibrated = true
+        val c = choice!!
+        getSharedPreferences("sweep", MODE_PRIVATE).edit().putFloat("spacing", sp.toFloat()).putFloat("offset", off.toFloat())
+            .putBoolean("calibrated", true).putString("calFor", "${c.sourceName}|${c.deviceName}").apply()
+        val note = useGeometry()
+        show(St.READY); sub.text = note + " " + sub.text
     }
 
     @Volatile private var clicks = 0
+    /** -1 when the sweep found the mics the other way round; applied to every new measurement. */
+    @Volatile private var orderSign = 1.0
     private fun nearestPose(t: Long): Pose? {
         val p = synchronized(poses) { poses.minByOrNull { abs(it.t - t) } } ?: return null
         return if (abs(p.t - t) > 150_000_000L) null else p
@@ -327,14 +353,14 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     override fun onWindow(x0: DoubleArray, x1: DoubleArray, centreNanos: Long) {
         val p = nearestPose(centreNanos) ?: return
         val fs = audio.fs.toDouble()
-        val cands = SweepMath.windowCandidates(x0, x1, fs, spacing, offset, lo = bandLo, hi = min(bandHi, fs / 2 - 1))
+        val cands = SweepMath.windowCandidates(x0, x1, fs, spacing, offset, lo = bandLo, hi = min(bandHi, fs / 2 - 1)).map { SweepMath.Cand(it.cos * orderSign, it.w) }
         val q = SweepMath.lastQuality
         synchronized(meas) { meas.add(SweepMath.Meas(p.pos, p.axis, cands, q)) }
     }
 
     // ------------------------------------------------------------------ sweep
     private fun newSweep() {
-        synchronized(meas) { meas.clear() }; synchronized(poses) { poses.clear() }; result = null; clicks = 0
+        synchronized(meas) { meas.clear() }; synchronized(poses) { poses.clear() }; result = null; clicks = 0; orderSign = 1.0
         show(St.SWEEP)
     }
 
@@ -366,7 +392,12 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         val m = synchronized(meas) { ArrayList(meas) }
         val thin = if (m.size <= 300) m else List(300) { m[it * m.size / 300] }
         thread {
-            val r = SweepMath.solve(thin, spacing, centreOffset = 0.0)
+            val r = if (calibrated) SweepMath.solve(thin, spacing, centreOffset = 0.0) else SweepMath.solveEitherOrder(thin, spacing, 0.0)
+            if (r != null && r.flipped) {
+                // keep the order the sweep chose for Follow and Sweep more: swap what is stored and what comes next
+                synchronized(meas) { val sw = SweepMath.swapped(meas); meas.clear(); meas.addAll(sw) }
+                orderSign = -orderSign
+            }
             runOnUiThread {
                 result = r; st = St.RESULT
                 if (r == null) { title.text = "Not enough sound heard"; sub.text = "Make sure the sound keeps playing, then sweep again." }
@@ -381,7 +412,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 meters.text = ""
                 val summary = { (listOf(r?.let { "SoundLoc Sweep result: ${"%.2f".format(it.distance)} m from the sweep, ±${(it.spread * 100).roundToInt()} cm, ${it.used} windows, ambiguity ${"%.2f".format(it.ambiguity)}" } ?: "SoundLoc Sweep: no result",
                     "mics: ${choice?.sourceName}, ${choice?.deviceName}; spacing ${"%.1f".format(spacing * 100)} cm, offset ${"%.1f".format(offset * 1e6)} µs",
-                    "geometry: $geometry", "camera clock: ${if (frameClockIsBoot == true) "frame timestamps" else "update time"}") + audio.activeReport).joinToString("\n") }
+                    "geometry: $geometry" + (r?.let { if (calibrated) "" else "; mic order from the sweep: ${if (it.flipped) "swapped" else "as listed"}, margin ${"%.2f".format(it.orderMargin)}" } ?: ""), "camera clock: ${if (frameClockIsBoot == true) "frame timestamps" else "update time"}") + audio.activeReport).joinToString("\n") }
                 val more = { st = St.SWEEP; audio.sweeping = true; audio.events = true; result = null; marker.visibility = View.GONE; spectrum.visibility = View.VISIBLE; title.text = "Keep sweeping"; sub.text = "New windows are added to the earlier ones." }
                 if (r == null) buttons("Sweep more" to more, "New sweep" to { newSweep() }, "Share" to { share(summary()) })
                 else buttons("Follow" to { startFollow() }, "Sweep more" to more, "Share" to { share(summary()) })

@@ -25,6 +25,18 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.4
+
+- **No calibration needed.** Locate solves with both mic orders and keeps the one that fits the
+  sweep (simulated: a swapped pair is detected with a 0.55 margin and found within 3.1 cm). The
+  mic positions give the spacing and direction when the phone reports them.
+- **Calibration, when used, is paced by you**: tap, then snap; only the loudest sound in the
+  next 3 s counts, and the two snaps on each side must agree. On the S26 Ultra the old version
+  moved on before you could snap below the phone.
+- **The mic check prefers sources where both physical mics are active**: Samsung marks every
+  channel "processed", and some two-channel sources list only the bottom mic as active.
+- Calibrations stored by 0.1-0.3 are cleared once.
+
 ### Version 0.3
 
 From the first mic report (Galaxy S26 Ultra, SM-S948B): the camcorder source gave two channels,

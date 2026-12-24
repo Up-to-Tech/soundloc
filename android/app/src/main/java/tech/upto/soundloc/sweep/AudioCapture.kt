@@ -142,14 +142,14 @@ class AudioCapture(private val ctx: Context) {
             val choice = Choice(src, name, d, dn)
             val r = open(choice)
             if (r == null) { report.add("$name, $dn: cannot open in stereo"); progress(report.last()); continue }
-            val n = fs; val buf = FloatArray(2 * n); var got = 0; var direct = false
+            val n = fs; val buf = FloatArray(2 * n); var got = 0; var direct = false; var bothMics = false
             try {
                 r.startRecording()
                 val t0 = System.currentTimeMillis()
                 while (got < buf.size && System.currentTimeMillis() - t0 < 2500) {
                     val k = r.read(buf, got, buf.size - got, AudioRecord.READ_BLOCKING); if (k <= 0) break; got += k
                 }
-                if (got > 0) { val (lines, d) = activeInfo(r); report.addAll(lines.map { "    $it" }); direct = d != null }
+                if (got > 0) { val (lines, d) = activeInfo(r); report.addAll(lines.map { "    $it" }); direct = d != null; bothMics = lastAny != null }
                 r.stop()
             } catch (e: Exception) { }
             r.release()
@@ -161,7 +161,8 @@ class AudioCapture(private val ctx: Context) {
             report.add("$name, $dn: ${if (ok) "two separate channels ✓" else "one channel"} (level gap $gap)")
             progress(report.last())
             if (ok) {
-                val rank = (if (direct) 10 else 0) + when { name.startsWith("unprocessed") -> 3; name == "camcorder" -> 2; name == "voice recognition" -> 1; else -> 0 }
+                // Both physical mics active matters more than the source name: Samsung marks every channel "processed".
+                val rank = (if (direct) 20 else 0) + (if (bothMics) 10 else 0) + when { name.startsWith("unprocessed") -> 3; name == "camcorder" -> 2; name == "voice recognition" -> 1; else -> 0 }
                 found.add(choice to rank)
                 if (direct) report.add("    channels map directly to single mics ✓")
             }
