@@ -78,6 +78,10 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private var bandHi = 8000.0
     @Volatile private var following = false
     private val bg = BackgroundRenderer()
+    private val lines = Lines()
+    @Volatile private var guideFrame: GuideGeometry.Frame? = null
+    @Volatile private var guideT0 = 0L
+    private lateinit var guideView: SweepGuideView
 
     private var session: Session? = null
     private var installRequested = false
@@ -117,6 +121,8 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             setEGLConfigChooser(8, 8, 8, 8, 16, 0); setRenderer(this@MainActivity); renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
         root.addView(gl, FrameLayout.LayoutParams(-1, -1))
+        guideView = SweepGuideView(this).apply { visibility = View.GONE }
+        root.addView(guideView, FrameLayout.LayoutParams(dp(300f).toInt(), dp(210f).toInt(), Gravity.CENTER))
         heat = HeatView(this).apply { visibility = View.GONE }
         root.addView(heat, FrameLayout.LayoutParams(-1, -1))
         repeat(4) { val o = MarkerView(this, Color.rgb(255, 214, 102)).apply { visibility = View.GONE }; others.add(o); root.addView(o, FrameLayout.LayoutParams(dp(200f).toInt(), dp(90f).toInt())) }
@@ -185,6 +191,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
 
     private fun show(s: St) {
         st = s; following = false
+        guideView.visibility = if (s == St.READY) View.VISIBLE else View.GONE
         spectrum.visibility = if (s == St.READY || s == St.SWEEP) View.VISIBLE else View.GONE
         audio.events = s == St.SWEEP
         reportBox.visibility = if (s == St.CHECK || s == St.NOMIC || s == St.MIC || s == St.REPORT) View.VISIBLE else View.GONE
@@ -220,7 +227,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 val lines = Bench.report("", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}", micRows, benchRuns, audio.ultrasoundNote, selfRows).drop(1)
                 report.text = lines.joinToString("\n")
                 buttons("Share report" to { share(lines.joinToString("\n")) }, "Back" to { show(St.BENCH) }) }
-            St.SWEEP -> { title.text = "Wave the phone in a big figure of eight"; sub.text = "About a metre wide. Roll it sideways and tip it forward and back as you go."
+            St.SWEEP -> { title.text = "Follow the orange figure of eight"; sub.text = "Move the phone like the white ghost phone: about a metre wide, rolling and tipping it. Your path shows in blue."
                 buttons("Locate" to null, "Cancel" to { show(St.READY) }) }
             St.SOLVING -> { title.text = "Locating…"; sub.text = "Mapping every sound source: a few seconds."; buttons() }
             St.RESULT -> {}
@@ -429,6 +436,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     // ------------------------------------------------------------------ sweep
     private fun newSweep() {
         synchronized(meas) { meas.clear() }; synchronized(poses) { poses.clear() }; result = null; clicks = 0; orderSign = 1.0
+        guideFrame = null; guideT0 = SystemClock.uptimeMillis()
         audio.rawReset(); audio.rawOn = true
         show(St.SWEEP)
     }
@@ -654,12 +662,13 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private fun stepBackUi() {
         val c = benchCase ?: return
         show(St.MARK)
+        guideView.visibility = if (c.id == "knock") View.GONE else View.VISIBLE
         if (c.id == "knock") {
             title.text = "${c.title}: hold the phone 40 to 70 cm from the spot"
             sub.text = "Hold the phone in one hand, camera towards the spot. Tap Start sweep, then knock on the spot twice a second with the other hand while slowly moving the phone left and right, up and down, for about 10 s. Then Locate."
         } else {
             title.text = "${c.title}: step back to about ${"%.1f".format(c.distance)} m"
-            sub.text = "Face the ${c.target}${if (c.sources > 1) "s" else ""}, keep the sound going, tap Start sweep and sweep as usual."
+            sub.text = "Stand on the green ring around the ${c.target}${if (c.sources > 1) "s" else ""} and face it. Keep the sound going, tap Start sweep and follow the orange figure of eight with the phone."
         }
         meters.text = ""
         buttons("Start sweep" to { newSweep() }, "Mark again" to { startCase(c) }, "Cancel" to { show(St.BENCH) })
@@ -740,7 +749,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
 
     // ------------------------------------------------------------------ GL thread
     override fun onSurfaceCreated(g: GL10?, c: EGLConfig?) {
-        GLES20.glClearColor(0.04f, 0.06f, 0.08f, 1f); bg.create()
+        GLES20.glClearColor(0.04f, 0.06f, 0.08f, 1f); bg.create(); lines.create()
     }
 
     private var vw = 1; private var vh = 1
@@ -774,10 +783,31 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                     vpSnap = vp; camSnap = doubleArrayOf(cp.tx().toDouble(), cp.ty().toDouble(), cp.tz().toDouble())
                 }
                 result?.let { r -> project(cam, r, pose.pos) }
+                drawGuide(doubleArrayOf(cp.tx().toDouble(), cp.ty().toDouble(), cp.tz().toDouble()), cp.zAxis)
             }
             val nowMs = SystemClock.uptimeMillis()
             if (nowMs - lastUi > 150) { lastUi = nowMs; runOnUiThread { if (st == St.SWEEP) sweepUi() } }
         } catch (e: Exception) { }
+    }
+
+    /** The 3D guide over the camera image (GL thread). */
+    private fun drawGuide(cam: DoubleArray, camZ: FloatArray) {
+        val vp = vpSnap ?: return
+        if (st == St.SWEEP || following) {
+            val F = guideFrame ?: GuideGeometry.frame(cam, doubleArrayOf(camZ[0].toDouble(), camZ[1].toDouble(), camZ[2].toDouble())).also { guideFrame = it }
+            lines.draw(vp, GuideGeometry.figureEight(F), GLES20.GL_LINE_STRIP, floatArrayOf(1f, 0.54f, 0.3f, 0.85f), 7f)
+            val (_, corners) = GuideGeometry.ghost(F, (SystemClock.uptimeMillis() - guideT0) / 1000.0)
+            lines.draw(vp, GuideGeometry.flat(corners), GLES20.GL_LINE_LOOP, floatArrayOf(1f, 1f, 1f, 0.95f), 5f)
+            val traced = synchronized(poses) { poses.takeLast(900).map { it.pos } }
+            if (traced.size > 2) lines.draw(vp, GuideGeometry.flat(traced), GLES20.GL_LINE_STRIP, floatArrayOf(0.35f, 0.71f, 1f, 0.95f), 6f)
+        }
+        val bc = benchCase
+        if (bc != null && (st == St.MARK || st == St.SWEEP || st == St.RESULT)) {
+            for (t in benchTruths) {
+                lines.draw(vp, GuideGeometry.cross(t), GLES20.GL_LINES, floatArrayOf(0.37f, 0.83f, 0.6f, 1f), 8f)
+                if (bc.distance >= 0.9) lines.draw(vp, GuideGeometry.ring(t, bc.distance), GLES20.GL_LINES, floatArrayOf(0.37f, 0.83f, 0.6f, 0.8f), 5f)
+            }
+        }
     }
 
     private fun project(cam: com.google.ar.core.Camera, r: SweepMath.Result, at: DoubleArray) {
@@ -889,5 +919,33 @@ class HeatView(c: Context) : View(c) {
             p.color = Color.argb((60 + 120 * t).toInt(), 255, (214 - 170 * t).toInt(), (102 - 80 * t).toInt())
             c.drawRect(i * cw, j * ch, (i + 1) * cw, (j + 1) * ch, p)
         }
+    }
+}
+
+/** Before a sweep: a phone tracing a figure of eight while rolling and tipping, drawn in 2D. */
+class SweepGuideView(c: Context) : View(c) {
+    private val path = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 6f; color = Color.argb(200, 255, 138, 76) }
+    private val phone = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 5f; color = Color.WHITE }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(150, 0, 0, 0) }
+    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 34f; textAlign = Paint.Align.CENTER }
+    private val t0 = android.os.SystemClock.uptimeMillis()
+    private val still = try { android.provider.Settings.Global.getFloat(c.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f } catch (e: Exception) { false }
+    override fun onDraw(cv: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        cv.drawRoundRect(0f, 0f, w, h, 24f, 24f, fill)
+        val cx = w / 2; val cy = h * 0.45f; val ax = w * 0.38f; val ay = h * 0.22f
+        val p = android.graphics.Path()
+        for (i in 0..120) { val u = 2 * Math.PI * i / 120; val x = cx + ax * Math.sin(u).toFloat(); val y = cy - ay * Math.sin(2 * u).toFloat(); if (i == 0) p.moveTo(x, y) else p.lineTo(x, y) }
+        cv.drawPath(p, path)
+        val t = if (still) 1.3 else (android.os.SystemClock.uptimeMillis() - t0) / 1000.0
+        val u = 2 * Math.PI * ((t / 8.0) % 1.0)
+        val x = cx + ax * Math.sin(u).toFloat(); val y = cy - ay * Math.sin(2 * u).toFloat()
+        val roll = 60 * Math.sin(u / 2) * Math.sin(u / 2); val pitch = Math.toRadians(25 * Math.sin(3 * u))
+        cv.save(); cv.translate(x, y); cv.rotate(roll.toFloat())
+        val ph = 34f * Math.cos(pitch).toFloat()                         // tipping shortens the phone as seen from the front
+        cv.drawRoundRect(-17f, -ph, 17f, ph, 8f, 8f, phone); cv.restore()
+        cv.drawText("Move like this: about 1 m wide,", cx, h - 52f, txt)
+        cv.drawText("rolling and tipping the phone", cx, h - 16f, txt)
+        if (!still && visibility == VISIBLE) postInvalidateOnAnimation()
     }
 }

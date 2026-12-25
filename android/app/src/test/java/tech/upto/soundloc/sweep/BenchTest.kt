@@ -50,6 +50,9 @@ class BenchTest {
         val lines = Bench.report("v", "phone", emptyList(), emptyMap(), null, listOf(Bench.SelfRow("voice", fake, fake)))
         assertTrue(lines.any { it.contains("NOT good enough") })
         assertEquals(2, Bench.CASES.count { it.oneDevice })
+        // measured on a Galaxy S26 Ultra, camcorder source: the path around the body is longer than the spacing
+        val s26 = Bench.SelfRow("camcorder", List(9) { -0.200 / C }, List(9) { 0.173 / C })
+        assertTrue(s26.strong)
     }
 
     @Test fun clickTimingInARecording() {

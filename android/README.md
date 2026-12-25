@@ -25,6 +25,20 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.8: 3D guide
+
+First self-test on a Galaxy S26 Ultra: the camcorder and unprocessed sources gave -20.0 cm and
++17.3 cm (path difference) for the two speakers, 9-10 clicks each with a spread of 0.0-0.1 cm:
+the lag flips between the ends, so the channels are two real mics with very precise timing. 0.7
+rejected it because it accepted only up to 18 cm; sound from a speaker reaches the mic on the
+other face around the body, a longer path than the 14.3 cm spacing. The range is now 5-25 cm.
+
+- **3D guide in the camera view during a sweep**: the figure of eight to follow (1 m x 0.5 m,
+  anchored where the sweep starts, across the view), a white ghost phone moving and tilting along
+  it on an 8 s loop, and the phone's real path in blue.
+- **Test bench**: the marked source as a green 3D cross and a green ring at the distance to stand.
+- **Before a sweep**: a small animation of the movement (still when animations are turned off).
+
 ### Version 0.7: one-device tests
 
 The Test bench has a **one device / two devices** switch (one device by default).

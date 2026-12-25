@@ -75,7 +75,9 @@ object Bench {
         private fun spread(v: List<Double>): Double { val m = median(v); return median(v.map { abs(it - m) }) * SweepMath.C * 100 }
         val aCm get() = cm(tauA)
         val bCm get() = cm(tauB)
-        private fun good(v: List<Double>) = v.size >= 3 && abs(cm(v)) in 5.0..18.0 && spread(v) < 1.5
+        // Up to 25 cm: sound from a speaker reaches a mic on the other face of the phone around the body,
+        // a longer path than the mics' spacing (S26 Ultra: -20.0 and +17.3 cm, 14.3 cm apart).
+        private fun good(v: List<Double>) = v.size >= 3 && abs(cm(v)) in 5.0..25.0 && spread(v) < 1.5
         /** Both speakers give a clear lag of opposite sign: the two channels are two separate mics. */
         val strong get() = good(tauA) && good(tauB) && Math.signum(aCm) != Math.signum(bCm)
         /** Same clear lag twice: only one speaker played, still a physical delay between the channels. */
