@@ -205,3 +205,33 @@ def test_sweep_page_maths_in_node():
         pytest.skip("node not installed")
     root = Path(__file__).resolve().parent.parent
     subprocess.run([node, str(root / "tests" / "sweep_core_test.js")], check=True, cwd=root)
+
+
+def test_replay_round_trip(tmp_path):
+    """A simulated sweep written in the app's export format replays to the right place and mic order."""
+    from soundloc.replay import replay, write_export
+    from soundloc.sim import rir
+    from soundloc.sweep import mic_points, steady_source, sweep_path
+    rng = np.random.default_rng(5)
+    fs, n, N = 48000, 4096, 60
+    room = np.array([6.0, 5.0, 2.7]); src = np.array([3.0, 4.0, 1.1])
+    pos, axes = sweep_path([3.0, 3.0, 1.3], src, N, rng)
+    s = steady_source("fan", fs, n + int(0.3 * fs) + 64, rng)
+    chunks, poses, times, t0 = [], [], [], 10**12
+    for i, (p, a) in enumerate(zip(pos, axes)):
+        b, t = mic_points(p, a, 0.15)
+        hs = [rir(room, src, m, fs, 0.3) for m in (b, t)]       # channel 0 bottom, channel 1 top
+        x = np.stack([np.convolve(s, h)[len(h):len(h) + n] for h in hs], 1)
+        x = x / np.max(np.abs(x)) * 0.5 + rng.standard_normal(x.shape) * 0.005
+        chunks.append(x)
+        times.append((i * n, t0 + int(i * n / fs * 1e9)))
+        mid = p - 0.06 * a
+        poses.append([t0 + int((i * n + n / 2) / fs * 1e9), *mid, *a, *p, 0, 0, 0, 1])
+    meta = {"format": 1, "app": "test", "phone": "simulated", "source": "sim", "fs": fs, "window": n,
+            "spacing": 0.15, "offset": 0.0, "truths": [src.tolist()]}
+    f = tmp_path / "run.zip"
+    write_export(f, np.concatenate(chunks), fs, times, poses, meta)
+    r = replay(f)
+    assert r["windows"] == N
+    assert r["as listed"]["error_m"] < 0.15, r["as listed"]
+    assert r["as listed"]["score"] > r["swapped"]["score"]
