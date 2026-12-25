@@ -58,6 +58,10 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private val benchTruths = ArrayList<DoubleArray>()
     private val benchRuns = LinkedHashMap<String, MutableList<Bench.Run>>()
     private var micRows: List<Bench.MicRow> = emptyList()
+    private var selfRows: List<Bench.SelfRow> = emptyList()
+    /** Test bench mode: tests that need only this phone, or tests with a second device as the speaker. */
+    private var oneDevice = true
+    private fun benchCases() = Bench.CASES.filter { it.oneDevice == oneDevice }
     private var micStep = 0
     private val micTaus = LinkedHashMap<String, DoubleArray>()
     private val micCoh = LinkedHashMap<String, ArrayList<Double>>()
@@ -200,17 +204,20 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 buttons("Start sweep" to { newSweep() }, "Test bench" to { show(St.BENCH) },
                     "Mic report" to { show(St.CHECK); report.text = reportLines.joinToString("\n"); buttons("Back" to { show(St.READY) }, "Share" to { share(reportLines.joinToString("\n")) }); title.text = "Microphone report"; sub.text = "" },
                     "Finger snaps" to { show(St.CAL) }) }
-            St.BENCH -> { benchCase = null; title.text = "Test bench"
-                sub.text = "Decides whether this phone is good enough. Play the test sounds from a laptop or a second phone: up-to-tech.github.io/soundloc/sweep/testsounds\n1. Mic physics test (also calibrates)\n2. Standard cases, about 3 runs each\n3. Report card"
-                meters.text = "Mic physics: " + (if (micRows.isEmpty()) "not run" else if (Bench.bestMic(micRows) != null) "physical ✓" else "not physical ✗") + "\n" +
-                    Bench.CASES.joinToString("\n") { c -> val rs = benchRuns[c.id].orEmpty(); "${c.title}: " + (if (rs.isEmpty()) "not run" else "${rs.size} run(s), ${rs.count { Bench.passed(c, it) }} pass") }
-                val next = Bench.CASES.firstOrNull { benchRuns[it.id].orEmpty().size < 3 } ?: Bench.CASES[0]
-                buttons("1 · Mic physics test" to { startMicTest() }, "2 · ${next.title}" to { startCase(next) },
-                    "3 · Report card" to { show(St.REPORT) }, "Back" to { show(St.READY) }) }
+            St.BENCH -> { benchCase = null; title.text = "Test bench · " + if (oneDevice) "one device" else "two devices"
+                sub.text = (if (oneDevice) "Only this phone: its own speakers, your knuckle and the sounds already in the room.\n1. Mic self-test with the phone's speakers\n2. Knock and household-sound tests, about 3 runs each\n3. Report card"
+                            else "A second device plays the test sounds: up-to-tech.github.io/soundloc/sweep/testsounds\n1. Mic physics test (also calibrates)\n2. Standard cases, about 3 runs each\n3. Report card") + "\nBack returns to the main screen."
+                meters.text = (if (oneDevice) "Mic self-test: " + (if (selfRows.isEmpty()) "not run" else if (selfRows.any { it.physical }) "physical ✓" else "not physical ✗")
+                               else "Mic physics: " + (if (micRows.isEmpty()) "not run" else if (Bench.bestMic(micRows) != null) "physical ✓" else "not physical ✗")) + "\n" +
+                    benchCases().joinToString("\n") { c -> val rs = benchRuns[c.id].orEmpty(); "${c.title}: " + (if (rs.isEmpty()) "not run" else "${rs.size} run(s), ${rs.count { Bench.passed(c, it) }} pass") }
+                val next = benchCases().firstOrNull { benchRuns[it.id].orEmpty().size < 3 } ?: benchCases()[0]
+                buttons((if (oneDevice) "1 · Mic self-test" else "1 · Mic physics test") to { if (oneDevice) startSelfTest() else startMicTest() },
+                    "2 · ${next.title}" to { startCase(next) }, "3 · Report card" to { show(St.REPORT) },
+                    (if (oneDevice) "Switch to two devices" else "Switch to one device") to { oneDevice = !oneDevice; show(St.BENCH) }) }
             St.MIC -> {}
             St.MARK -> {}
             St.REPORT -> { title.text = "Report card"; sub.text = ""; meters.text = ""
-                val lines = Bench.report("", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}", micRows, benchRuns, audio.ultrasoundNote).drop(1)
+                val lines = Bench.report("", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}", micRows, benchRuns, audio.ultrasoundNote, selfRows).drop(1)
                 report.text = lines.joinToString("\n")
                 buttons("Share report" to { share(lines.joinToString("\n")) }, "Back" to { show(St.BENCH) }) }
             St.SWEEP -> { title.text = "Wave the phone in a big figure of eight"; sub.text = "About a metre wide. Roll it sideways and tip it forward and back as you go."
@@ -260,6 +267,17 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         try { session?.resume() } catch (e: Exception) { sub.text = "Camera unavailable: ${e.message}"; return }
         gl.onResume(); arRunning = true
         if (st == St.PERMS) runCheck() else choice?.let { audio.start(it) }
+    }
+
+    @Deprecated("Back from the test bench screens returns to the main screen")
+    override fun onBackPressed() {
+        when (st) {
+            St.BENCH, St.REPORT -> show(St.READY)
+            St.MIC, St.MARK -> show(St.BENCH)
+            St.RESULT -> if (benchCase != null) show(St.BENCH) else show(St.READY)
+            St.SWEEP -> show(if (benchCase != null) St.BENCH else St.READY)
+            else -> @Suppress("DEPRECATION") super.onBackPressed()
+        }
     }
 
     override fun onPause() {
@@ -575,6 +593,42 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         buttons("Back to tests" to { show(St.BENCH) }, "Share" to { share((listOf("Mic physics test") + micRows.map { it.line() } + report.text.lines()).joinToString("\n")) })
     }
 
+    // ------------------------------------------------------------------ test bench: mic self-test (one device)
+    private fun startSelfTest() {
+        selfRows = emptyList(); show(St.MIC); report.text = ""
+        val n = max(1, audio.stereoChoices.size)
+        title.text = "Mic self-test"
+        sub.text = "Turn the media volume up. Put the phone on a table, screen up, in a quiet room, and do not touch it. The phone plays clicks through its bottom speaker, then its top speaker, about ${(n * 6.5).roundToInt()} s in all."
+        meters.text = ""
+        buttons("Run" to { runSelfTest() }, "Cancel" to { show(St.BENCH) })
+    }
+
+    private fun runSelfTest() {
+        title.text = "Listening to its own clicks: do not touch the phone"; buttons()
+        thread {
+            audio.stop()
+            val rows = ArrayList<Bench.SelfRow>()
+            for (c in audio.stereoChoices.ifEmpty { listOfNotNull(choice) }) {
+                val key = "${c.sourceName}, ${c.deviceName}" + if (c.rate > 48000) ", 96 kHz" else ""
+                val a = audio.selfTest(c, left = true); val b = audio.selfTest(c, left = false)
+                val row = Bench.SelfRow(key, a, b); rows.add(row)
+                runOnUiThread { report.append(row.line() + "\n") }
+            }
+            runOnUiThread {
+                selfRows = rows; choice?.let { audio.start(it) }
+                val ok = rows.filter { it.physical }
+                title.text = if (ok.any { it.strong }) "Timing is physical ✓" else if (ok.isNotEmpty()) "Timing looks physical (one speaker only)" else "No source gives physical timing ✗"
+                sub.text = when {
+                    ok.isNotEmpty() -> "Sources that work: " + ok.joinToString("; ") { it.name } + ". Next: the knock and household tests."
+                    rows.all { it.tauA.isEmpty() && it.tauB.isEmpty() } -> "No clicks were heard: turn the media volume up and try again."
+                    else -> "With its built-in mics, this phone does not give two separate mic signals to apps. An external two-mic accessory would be needed."
+                }
+                buttons("Back to tests" to { show(St.BENCH) }, "Run again" to { startSelfTest() },
+                    "Share" to { share((listOf("Mic self-test (phone's own speakers)") + rows.map { it.line() }).joinToString("\n")) })
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ test bench: standard cases
     private fun startCase(c: Bench.Case) {
         benchCase = c; benchTruths.clear(); show(St.MARK); markUi()
@@ -582,10 +636,10 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
 
     private fun markUi() {
         val c = benchCase ?: return
-        title.text = "${c.title}: mark the speaker" + if (c.sources > 1) " (${benchTruths.size + 1} of ${c.sources})" else ""
-        sub.text = "${c.howTo} Hold the phone so its camera touches the speaker, then tap Mark. Moving the phone slowly first helps tracking."
+        title.text = "${c.title}: mark the ${c.target}" + if (c.sources > 1) " (${benchTruths.size + 1} of ${c.sources})" else ""
+        sub.text = "${c.howTo} Hold the phone so its camera touches the ${c.target}, then tap Mark. Moving the phone slowly first helps tracking."
         meters.text = ""
-        buttons("Mark: camera at the speaker" to { mark() }, "Cancel" to { show(St.BENCH) })
+        buttons("Mark: camera at the ${c.target}" to { mark() }, "Cancel" to { show(St.BENCH) })
     }
 
     private fun mark() {
@@ -600,8 +654,13 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private fun stepBackUi() {
         val c = benchCase ?: return
         show(St.MARK)
-        title.text = "${c.title}: step back to about ${"%.1f".format(c.distance)} m"
-        sub.text = "Face the speaker${if (c.sources > 1) "s" else ""}, keep the sound playing, tap Start sweep and sweep as usual."
+        if (c.id == "knock") {
+            title.text = "${c.title}: hold the phone 40 to 70 cm from the spot"
+            sub.text = "Hold the phone in one hand, camera towards the spot. Tap Start sweep, then knock on the spot twice a second with the other hand while slowly moving the phone left and right, up and down, for about 10 s. Then Locate."
+        } else {
+            title.text = "${c.title}: step back to about ${"%.1f".format(c.distance)} m"
+            sub.text = "Face the ${c.target}${if (c.sources > 1) "s" else ""}, keep the sound going, tap Start sweep and sweep as usual."
+        }
         meters.text = ""
         buttons("Start sweep" to { newSweep() }, "Mark again" to { startCase(c) }, "Cancel" to { show(St.BENCH) })
     }
@@ -619,7 +678,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         sub.text = "Pass mark: " + (if (c.byDirection) "direction ≤ ${c.passDeg.roundToInt()}°" else "≤ ${c.passCm.roundToInt()} cm") +
             (if (c.simCm.isNaN()) "" else "; simulated ${"%.0f".format(c.simCm)} cm, ${"%.1f".format(c.simDeg)}°") + ". Run $n, about 3 recommended." +
             (if (!calibrated) " Mic order from the sweep, margin ${"%.2f".format(r.orderMargin)}." else "")
-        val next = Bench.CASES.firstOrNull { benchRuns[it.id].orEmpty().size < 3 } ?: c
+        val next = benchCases().firstOrNull { benchRuns[it.id].orEmpty().size < 3 } ?: c
         buttons("Repeat" to { stepBackUi() }, "Next: ${next.title}" to { startCase(next) },
             "Save raw data" to { exportRun(c, r, srcs) }, "Tests" to { show(St.BENCH) })
     }

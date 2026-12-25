@@ -13,7 +13,8 @@ object Bench {
      *  (used instead of position when [byDirection]).  [simCm]/[simDeg]: simulated medians (NaN: none). */
     data class Case(val id: String, val title: String, val sound: String, val distance: Double, val sources: Int,
                     val passCm: Double, val passDeg: Double, val byDirection: Boolean,
-                    val simCm: Double, val simDeg: Double, val useCase: String, val howTo: String)
+                    val simCm: Double, val simDeg: Double, val useCase: String, val howTo: String,
+                    val oneDevice: Boolean = false, val target: String = "speaker")
 
     val CASES = listOf(
         Case("noise1", "Noise at 1 m", "Noise", 1.0, 1, 10.0, 5.0, false, 2.4, 0.7, "Steady broadband sounds: fans, hissing, draughts",
@@ -27,7 +28,12 @@ object Bench {
         Case("clicks1", "Clicks at 1 m", "Clicks", 1.0, 1, 15.0, 8.0, false, Double.NaN, Double.NaN, "Clicks: ticking, knocks, mice",
             "One speaker playing Clicks."),
         Case("two", "Two sources", "Noise + Whine", 1.2, 2, 20.0, 8.0, false, Double.NaN, Double.NaN, "Several sources at once",
-            "Two speakers about 1.5 m apart, one playing Noise and one Whine (a laptop and a second phone work)."))
+            "Two speakers about 1.5 m apart, one playing Noise and one Whine (a laptop and a second phone work)."),
+        // one device only: the sound comes from your hand or from something already in the room
+        Case("knock", "Knock at arm's length", "Knocks", 0.5, 1, 10.0, 8.0, false, Double.NaN, Double.NaN, "Clicks: ticking, knocks, mice",
+            "Pick a hard spot you can knock on with a knuckle: a table top or a door.", oneDevice = true, target = "spot"),
+        Case("house", "Household sound at 1 m", "A steady sound in the room", 1.0, 1, 15.0, 5.0, false, Double.NaN, Double.NaN, "Steady broadband sounds: fans, hissing, draughts",
+            "Pick a steady sound already in the room: a fridge, an extractor fan, a running tap, a computer fan.", oneDevice = true, target = "source"))
 
     /** One run of a case: worst error over its sources (cm), direction error (deg), uncertainty, sources found. */
     data class Run(val errCm: Double, val dirDeg: Double, val spreadCm: Double, val found: Int, val orderMargin: Double)
@@ -63,18 +69,38 @@ object Bench {
             if (physical) "physical ✓" else "not physical ✗"
     }
 
+    /** Mic self-test with the phone's own speakers: clicks from one speaker, then the other. */
+    data class SelfRow(val name: String, val tauA: List<Double>, val tauB: List<Double>) {
+        private fun cm(v: List<Double>) = median(v) * SweepMath.C * 100
+        private fun spread(v: List<Double>): Double { val m = median(v); return median(v.map { abs(it - m) }) * SweepMath.C * 100 }
+        val aCm get() = cm(tauA)
+        val bCm get() = cm(tauB)
+        private fun good(v: List<Double>) = v.size >= 3 && abs(cm(v)) in 5.0..18.0 && spread(v) < 1.5
+        /** Both speakers give a clear lag of opposite sign: the two channels are two separate mics. */
+        val strong get() = good(tauA) && good(tauB) && Math.signum(aCm) != Math.signum(bCm)
+        /** Same clear lag twice: only one speaker played, still a physical delay between the channels. */
+        val oneSpeaker get() = !strong && good(tauA) && good(tauB) && abs(aCm - bCm) < 1.0
+        val physical get() = strong || oneSpeaker
+        fun line() = "$name: first speaker ${fmt(tauA)}, second speaker ${fmt(tauB)} → " +
+            when { strong -> "physical ✓ (the lag flips between the two ends)"; oneSpeaker -> "physical, one speaker only (weaker evidence)"; else -> "not physical ✗" }
+        private fun fmt(v: List<Double>) = if (v.isEmpty()) "no clicks heard" else "${"%.1f".format(cm(v))} cm (${v.size} clicks, spread ${"%.1f".format(spread(v))} cm)"
+    }
+
     /** The physical row closest to the expected spacing, or null. */
     fun bestMic(rows: List<MicRow>) = rows.filter { it.physical }.minByOrNull { r -> r.expectedCm?.let { abs(abs(r.spacingCm) - it) } ?: abs(abs(r.spacingCm) - 14.0) }
 
     // ------------------------------------------------------------------ report card
-    fun report(version: String, phone: String, mic: List<MicRow>, runs: Map<String, List<Run>>, ultrasound: String? = null): List<String> {
+    fun report(version: String, phone: String, mic: List<MicRow>, runs: Map<String, List<Run>>, ultrasound: String? = null,
+               self: List<SelfRow> = emptyList()): List<String> {
         val out = ArrayList<String>()
         out.add(version); out.add(phone); out.add("")
         out.add("1. Mic physics (is the timing between the two channels physical?)")
         if (mic.isEmpty()) out.add("   not run")
         else { mic.forEach { out.add("   " + it.line()) }
             out.add("   → " + (bestMic(mic)?.let { "usable: ${it.name}" } ?: "NO physical source: the built-in mics cannot locate sounds on this phone")) }
-        out.add(""); out.add("2. Standard cases (median of runs; pass mark; simulation)")
+        out.add("1b. Mic self-test with the phone's own speakers (one device)")
+        if (self.isEmpty()) out.add("   not run") else self.forEach { out.add("   " + it.line()) }
+        out.add(""); out.add("2. Test cases (median of runs; pass mark; simulation)")
         val good = LinkedHashSet<String>(); val bad = LinkedHashSet<String>(); val untested = LinkedHashSet<String>()
         for (c in CASES) {
             val rs = runs[c.id].orEmpty()
@@ -88,7 +114,7 @@ object Bench {
         }
         bad.forEach { good.remove(it) }
         out.add(""); out.add("3. Verdict")
-        val physical = mic.isEmpty() || bestMic(mic) != null
+        val physical = (mic.isEmpty() && self.isEmpty()) || bestMic(mic) != null || self.any { it.physical }
         if (!physical) out.add("   This phone is NOT good enough with its built-in mics: no source gives physical timing. An external two-mic accessory is needed.")
         else {
             out.add("   Good enough for: " + (if (good.isEmpty()) "nothing tested yet" else good.joinToString("; ")))

@@ -328,6 +328,24 @@ object SweepMath {
         return Pair(med(taus), med(qs))
     }
 
+    /** Time differences of each click in a recording (s): onsets found on the high-passed sum,
+     *  each timed by its first arrival with [snapTdoa].  Used by the speaker self-test. */
+    fun clickTdoas(a: FloatArray, b: FloatArray, fs: Double): List<Double> {
+        val fr = (0.002 * fs).toInt(); val nF = a.size / fr
+        if (nF < 20) return emptyList()
+        val e = DoubleArray(nF) { k -> var s = 0.0; for (i in k * fr + 1 until (k + 1) * fr) { val v = (a[i] + b[i] - a[i - 1] - b[i - 1]).toDouble(); s += v * v }; s }
+        val floor = e.sorted()[nF / 2] + 1e-12
+        val out = ArrayList<Double>(); var last = -1000
+        for (k in 1 until nF) if (e[k] > 60 * floor && e[k - 1] < 60 * floor && k - last > (0.15 * fs / fr)) {
+            last = k; val i = k * fr
+            val s0 = i - (0.01 * fs).toInt(); val s1 = i + (0.03 * fs).toInt(); val n0 = i - (0.2 * fs).toInt(); val n1 = i - (0.03 * fs).toInt()
+            if (n0 < 0 || s1 > a.size) continue
+            fun seg(x: FloatArray, p: Int, q: Int) = DoubleArray(q - p) { x[p + it].toDouble() }
+            out.add(snapTdoa(seg(a, s0, s1), seg(b, s0, s1), seg(a, n0, n1), seg(b, n0, n1), fs))
+        }
+        return out
+    }
+
     /** Is a stereo recording really two mics?  Both channels carry sound and they differ. */
     fun isStereo(a: FloatArray, b: FloatArray): Boolean {
         var e0 = 0.0; var e1 = 0.0; var d = 0.0

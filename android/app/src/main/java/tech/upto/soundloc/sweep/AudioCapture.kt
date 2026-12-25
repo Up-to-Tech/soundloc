@@ -210,6 +210,31 @@ class AudioCapture(private val ctx: Context) {
         return Pair(FloatArray(fr - skip) { buf[2 * (it + skip)] }, FloatArray(fr - skip) { buf[2 * (it + skip) + 1] })
     }
 
+    /** Play clicks (4 per second) on one output channel of the phone's own speakers.  On phones with
+     *  stereo speakers the left and right channels come out of opposite ends of the phone. */
+    fun playClicks(seconds: Double, left: Boolean) {
+        val rate = 48000; val n = (seconds * rate).toInt(); val buf = FloatArray(2 * n)
+        val rnd = java.util.Random(1); val len = (0.003 * rate).toInt()
+        var t = (0.2 * rate).toInt()
+        while (t + len < n) { for (i in 0 until len) buf[2 * (t + i) + (if (left) 0 else 1)] = (rnd.nextGaussian() * 0.5 * Math.exp(-i / (0.0006 * rate))).toFloat().coerceIn(-1f, 1f); t += rate / 4 }
+        val track = android.media.AudioTrack.Builder()
+            .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+            .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_FLOAT).build())
+            .setTransferMode(android.media.AudioTrack.MODE_STATIC).setBufferSizeInBytes(buf.size * 4).build()
+        try { track.write(buf, 0, buf.size, android.media.AudioTrack.WRITE_BLOCKING); track.play(); Thread.sleep((seconds * 1000).toLong() + 100) }
+        catch (e: Exception) { } finally { try { track.stop() } catch (e: Exception) { }; track.release() }
+    }
+
+    /** Record from [choice] while the phone plays clicks on one speaker; returns the clicks' time differences. */
+    fun selfTest(choice: Choice, left: Boolean, seconds: Double = 2.5): List<Double> {
+        var rec: Pair<FloatArray, FloatArray>? = null
+        val t = Thread { rec = record(choice, seconds + 0.4) }.also { it.start() }
+        Thread.sleep(250); playClicks(seconds, left); t.join()
+        val r = rec ?: return emptyList()
+        return SweepMath.clickTdoas(r.first, r.second, choice.rate.toDouble())
+    }
+
     /** Can this source record two channels at 96 kHz?  Reports how much sound there is above 22 kHz. */
     @SuppressLint("MissingPermission")
     private fun tryHigh(c: Choice, report: MutableList<String>): Choice? {

@@ -25,6 +25,22 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.7: one-device tests
+
+The Test bench has a **one device / two devices** switch (one device by default).
+
+- **Mic self-test with the phone's own speakers.** On the table, untouched, the phone plays 4
+  clicks per second through one output channel, then the other (on phones with stereo speakers,
+  the bottom speaker and the top earpiece), while recording with each source. Each click is timed
+  on its first arrival. Physical timing gives a clear lag of 5-18 cm (in path difference) that
+  flips sign between the two ends; processed stereo gives almost none. The same clear lag twice
+  counts as physical with one speaker only (weaker evidence).
+- **Knock at arm's length**: mark a hard spot with the camera, hold the phone 40-70 cm away and
+  knock on the spot twice a second while moving the phone; pass ≤ 10 cm.
+- **Household sound at 1 m**: a fridge, extractor fan, running tap or computer fan, marked with
+  the camera; pass ≤ 15 cm.
+- The report card covers both modes; Back returns from the bench to the main screen.
+
 ### Version 0.6: test bench (is this phone good enough?)
 
 Main screen → **Test bench**. Play the test sounds from a laptop or a second phone:

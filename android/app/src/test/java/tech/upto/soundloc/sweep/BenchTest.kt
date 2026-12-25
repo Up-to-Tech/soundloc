@@ -41,6 +41,29 @@ class BenchTest {
         assertTrue(lines.any { it.contains("NOT good enough") })
     }
 
+    @Test fun selfTestVerdicts() {
+        val l = listOf(0.00036, 0.00035, 0.00037, 0.00036); val r = listOf(-0.00039, -0.00040, -0.00038, -0.00039)
+        assertTrue(Bench.SelfRow("camcorder", l, r).strong)                       // lag flips between the ends
+        assertTrue(Bench.SelfRow("mic", l, l).oneSpeaker)                         // one speaker: same clear lag twice
+        val fake = listOf(0.00001, -0.00001, 0.0, 0.00002)                      // processed stereo: no lag
+        assertFalse(Bench.SelfRow("voice", fake, fake).physical)
+        val lines = Bench.report("v", "phone", emptyList(), emptyMap(), null, listOf(Bench.SelfRow("voice", fake, fake)))
+        assertTrue(lines.any { it.contains("NOT good enough") })
+        assertEquals(2, Bench.CASES.count { it.oneDevice })
+    }
+
+    @Test fun clickTimingInARecording() {
+        val fs = 48000; val n = fs * 2; val rnd = java.util.Random(3)
+        val a = FloatArray(n) { (rnd.nextGaussian() * 1e-4).toFloat() }; val b = FloatArray(n) { (rnd.nextGaussian() * 1e-4).toFloat() }
+        val delay = 17                                                          // channel 1 hears each click 17 samples later
+        var t = 9000
+        while (t + 400 < n) { for (i in 0 until 150) { val v = (rnd.nextGaussian() * Math.exp(-i / 30.0)).toFloat(); a[t + i] += v; b[t + delay + i] += v }; t += fs / 4 }
+        val taus = SweepMath.clickTdoas(a, b, fs.toDouble())
+        println("clicks: ${taus.size}, median ${"%.2f".format(Bench.median(taus) * fs)} samples (true ${-delay})")
+        assertTrue(taus.size >= 6)
+        assertEquals(-delay.toDouble(), Bench.median(taus) * fs, 0.3)
+    }
+
     @Test fun exportWritesTheReplayFormat() {
         val fs = 48000; val n = 4800
         val samples = ShortArray(2 * n) { (if (it % 2 == 0) 1000 else -1000).toShort() }
