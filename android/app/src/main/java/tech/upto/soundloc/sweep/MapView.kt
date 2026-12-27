@@ -1,0 +1,103 @@
+package tech.upto.soundloc.sweep
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Path
+import android.view.View
+import kotlin.math.max
+
+/**
+ * The scene seen from above, the direction you faced at the start pointing up: floor and walls
+ * found by the camera, where the sweep went and where you are, the heat of where sound comes from,
+ * the sources found and any marked test source.  Coordinates: u to the right, v forward, metres
+ * from the centre of the sweep.
+ */
+class MapView(c: Context) : View(c) {
+    class Data(
+        val path: List<DoubleArray> = emptyList(),            // u, v
+        val you: DoubleArray? = null,                         // u, v, heading (rad, 0 = forward, + = right)
+        val heat: FloatArray = FloatArray(0), val heatN: Int = 0, val heatR: Double = 4.0,   // heatN x heatN cells over [-R, R]
+        val sources: List<Triple<DoubleArray, Int, Double>> = emptyList(),   // (u, v), band, strength
+        val truths: List<DoubleArray> = emptyList(),
+        val floors: List<List<DoubleArray>> = emptyList(),    // polygons (u, v)
+        val walls: List<List<DoubleArray>> = emptyList(),
+        val note: String = "")
+
+    @Volatile var data = Data()
+        set(v) { field = v; postInvalidate() }
+
+    private val bandCol = intArrayOf(Color.rgb(178, 132, 255), Color.rgb(89, 182, 255), Color.rgb(255, 138, 76), Color.rgb(255, 214, 102))
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 30f }
+
+    override fun onDraw(cv: Canvas) {
+        val d = data
+        cv.drawColor(Color.argb(235, 11, 15, 20))
+        // scale: everything within 8 m, at least 3 m around the centre
+        var R = 3.0
+        for (q in d.path + d.sources.map { it.first } + d.truths + listOfNotNull(d.you)) R = max(R, minOf(8.0, Math.hypot(q[0], q[1]) + 0.5))
+        val cx = width / 2f; val cy = height * 0.55f; val s = (minOf(width, height) * 0.45f / R).toFloat()
+        fun X(u: Double) = (cx + u * s).toFloat()
+        fun Y(v: Double) = (cy - v * s).toFloat()
+        // heat
+        if (d.heatN > 0) {
+            val cell = (2 * d.heatR / d.heatN * s).toFloat()
+            for (j in 0 until d.heatN) for (i in 0 until d.heatN) {
+                val x = d.heat[j * d.heatN + i]; if (x < 0.4f) continue
+                val t = ((x - 0.4f) / 0.6f).coerceIn(0f, 1f)
+                p.style = Paint.Style.FILL; p.color = Color.argb((50 + 130 * t).toInt(), 255, (214 - 170 * t).toInt(), (102 - 80 * t).toInt())
+                val u = -d.heatR + (i + 0.5) * 2 * d.heatR / d.heatN; val v = -d.heatR + (j + 0.5) * 2 * d.heatR / d.heatN
+                cv.drawRect(X(u) - cell / 2, Y(v) - cell / 2, X(u) + cell / 2, Y(v) + cell / 2, p)
+            }
+        }
+        // floor and walls found by the camera
+        p.style = Paint.Style.FILL; p.color = Color.argb(60, 200, 200, 200)
+        for (poly in d.floors) if (poly.size > 2) { val q = Path(); poly.forEachIndexed { i, a -> if (i == 0) q.moveTo(X(a[0]), Y(a[1])) else q.lineTo(X(a[0]), Y(a[1])) }; q.close(); cv.drawPath(q, p) }
+        p.style = Paint.Style.STROKE; p.strokeWidth = 8f; p.color = Color.argb(200, 200, 200, 200)
+        for (poly in d.walls) if (poly.size > 1) { val a = poly.minByOrNull { it[0] * 1e3 + it[1] }!!; val b = poly.maxByOrNull { it[0] * 1e3 + it[1] }!!; cv.drawLine(X(a[0]), Y(a[1]), X(b[0]), Y(b[1]), p) }
+        // distance rings
+        p.strokeWidth = 2f; p.color = Color.argb(110, 255, 255, 255); p.pathEffect = DashPathEffect(floatArrayOf(10f, 10f), 0f)
+        txt.textSize = 24f; txt.color = Color.argb(170, 255, 255, 255)
+        var r = 1.0
+        while (r <= R) { cv.drawCircle(cx, cy, (r * s).toFloat(), p); cv.drawText("${r.toInt()} m", X(r) + 6, cy - 6, txt); r += if (R > 5) 2.0 else 1.0 }
+        p.pathEffect = null
+        // the sweep's path and you
+        if (d.path.size > 1) {
+            p.color = Color.rgb(89, 182, 255); p.strokeWidth = 5f
+            val q = Path(); d.path.forEachIndexed { i, a -> if (i == 0) q.moveTo(X(a[0]), Y(a[1])) else q.lineTo(X(a[0]), Y(a[1])) }; cv.drawPath(q, p)
+        }
+        d.you?.let { y ->
+            cv.save(); cv.translate(X(y[0]), Y(y[1])); cv.rotate(Math.toDegrees(y[2]).toFloat())
+            p.style = Paint.Style.FILL; p.color = Color.WHITE
+            val tri = Path(); tri.moveTo(0f, -26f); tri.lineTo(16f, 16f); tri.lineTo(-16f, 16f); tri.close(); cv.drawPath(tri, p)
+            cv.restore(); p.style = Paint.Style.STROKE
+        }
+        // marked test sources
+        p.color = Color.rgb(95, 211, 154); p.strokeWidth = 7f
+        for (t in d.truths) { cv.drawLine(X(t[0]) - 16, Y(t[1]) - 16, X(t[0]) + 16, Y(t[1]) + 16, p); cv.drawLine(X(t[0]) + 16, Y(t[1]) - 16, X(t[0]) - 16, Y(t[1]) + 16, p) }
+        // sources found
+        txt.textSize = 28f; txt.color = Color.BLACK; txt.textAlign = Paint.Align.CENTER
+        d.sources.forEachIndexed { i, (q, band, strength) ->
+            p.style = Paint.Style.FILL; p.color = if (band in bandCol.indices) bandCol[band] else Color.WHITE
+            cv.drawCircle(X(q[0]), Y(q[1]), 18f + 8f * strength.toFloat(), p)
+            cv.drawText("${i + 1}", X(q[0]), Y(q[1]) + 10f, txt)
+        }
+        p.style = Paint.Style.STROKE
+        // legend
+        txt.textAlign = Paint.Align.LEFT; txt.color = Color.WHITE; txt.textSize = 28f
+        var ly = height - 190f
+        cv.drawText("Seen from above · the way you faced is up", 30f, ly, txt); ly += 38f
+        val names = listOf("low hum", "mid", "whine", "hiss")
+        var lx = 30f
+        for (k in names.indices) { p.style = Paint.Style.FILL; p.color = bandCol[k]; cv.drawCircle(lx + 12, ly - 9, 12f, p); cv.drawText(names[k], lx + 32, ly, txt); lx += 70 + txt.measureText(names[k]) }
+        ly += 38f
+        p.color = Color.rgb(89, 182, 255); cv.drawRect(30f, ly - 14, 60f, ly - 8, p); cv.drawText("your path", 70f, ly, txt)
+        p.color = Color.argb(160, 200, 200, 200); cv.drawRect(230f, ly - 18, 260f, ly - 4, p); cv.drawText("floor, walls", 270f, ly, txt)
+        p.color = Color.rgb(95, 211, 154); cv.drawRect(470f, ly - 14, 500f, ly - 8, p); cv.drawText("marked", 510f, ly, txt)
+        if (d.note.isNotEmpty()) { ly += 38f; txt.color = Color.rgb(255, 138, 76); cv.drawText(d.note, 30f, ly, txt) }
+        p.style = Paint.Style.STROKE
+    }
+}

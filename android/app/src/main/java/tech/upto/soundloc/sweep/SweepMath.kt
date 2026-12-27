@@ -151,7 +151,7 @@ object SweepMath {
         return Rows(bd.toTypedArray(), b.toTypedArray(), t.toTypedArray(), c.toTypedArray(), w.toTypedArray(), p.toTypedArray(), qs, abs(spacing))
     }
 
-    private fun score(P: Rows, idx: IntArray, x: DoubleArray, sigma: Double, band: Int = -2): Double {
+    private fun score(P: Rows, idx: IntArray, x: DoubleArray, sigma: Double, band: Int = -2, excluded: List<DoubleArray> = emptyList()): Double {
         val k = 1 / (2 * sigma * sigma); var s = 0.0
         for (r in idx) {
             val b = P.b[r]; val t = P.t[r]
@@ -160,7 +160,14 @@ object SweepMath {
             val pred = (db - dt) / P.s2; var best = 0.0
             val c = P.c[r]; val w = P.w[r]
             val bd = P.bd[r]
-            for (q in c.indices) { if (band != -2 && bd[q] != band) continue; val e = pred - c[q]; val v = w[q] * exp(-e * e * k); if (v > best) best = v }
+            // cones already explained by a stronger source do not count again
+            val ex = if (excluded.isEmpty()) null else DoubleArray(excluded.size) { j -> val y = excluded[j]
+                (sqrt((y[0] - b[0]).pow(2) + (y[1] - b[1]).pow(2) + (y[2] - b[2]).pow(2)) - sqrt((y[0] - t[0]).pow(2) + (y[1] - t[1]).pow(2) + (y[2] - t[2]).pow(2))) / P.s2 }
+            for (q in c.indices) {
+                if (band != -2 && bd[q] != band) continue
+                if (ex != null && ex.any { abs(it - c[q]) < 2 * sigma }) continue
+                val e = pred - c[q]; val v = w[q] * exp(-e * e * k); if (v > best) best = v
+            }
             s += P.q[r] * best
         }
         return s
@@ -285,6 +292,8 @@ object SweepMath {
         /** 0..1: share of the windows a source at [x] explains. */
         fun at(x: DoubleArray, s: Double = sigma) = score(P, all, x, s) / total
         fun inBand(x: DoubleArray, band: Int, s: Double = sigma) = score(P, all, x, s, band) / total
+        /** Fit at [x] counting only the cones none of [stronger] already explains. */
+        fun atExcluding(x: DoubleArray, stronger: List<DoubleArray>) = score(P, all, x, sigma, excluded = stronger) / total
     }
 
     /** A source must explain at least this share of the windows: random cones reach about 0.14 (simulated),
@@ -312,9 +321,21 @@ object SweepMath {
         val found = ArrayList<Pair<Double, DoubleArray>>()
         for (s0 in seeds) {
             val r = nelderMead({ if (norm(sub(it, M.centre)) > rMax) 0.0 else -M.at(it) }, s0, 0.05, 500)
-            if (found.none { norm(sub(it.second, r.first)) < 0.4 }) found.add(Pair(-r.second, r.first))
+            found.add(Pair(-r.second, r.first))
         }
+        // strongest first; the same source if closer than 40 cm or within 10 degrees seen from the sweep
+        // (a far peak smears along its ray into several nearby maxima)
+        fun same(a: DoubleArray, b: DoubleArray): Boolean { val u = unit(sub(a, M.centre)); val v = unit(sub(b, M.centre))
+            return norm(sub(a, b)) < 0.4 || u[0] * v[0] + u[1] * v[1] + u[2] * v[2] > cos(Math.toRadians(10.0)) }
         found.sortByDescending { it.first }
+        val kept = ArrayList<Pair<Double, DoubleArray>>()
+        for (f in found) {
+            if (kept.any { same(it.second, f.second) }) continue
+            // a further source must explain windows of its own, not the stronger sources' cones crossing again
+            if (kept.isNotEmpty()) { val own = M.atExcluding(f.second, kept.map { it.second }); if (own < max(MIN_FIT, 0.4 * kept[0].first)) continue }
+            kept.add(f)
+        }
+        found.clear(); found.addAll(kept)
         val best = found.firstOrNull()?.first ?: return emptyList()
         // a point at the edge of the search is not a source: nothing fitted inside
         return found.filter { it.first >= 0.4 * best && it.first > MIN_FIT && norm(sub(it.second, M.centre)) < 0.9 * rMax }.take(maxN).map { (f, x) ->

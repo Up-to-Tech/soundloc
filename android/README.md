@@ -25,6 +25,25 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.11: map of the scene; honest refusals
+
+- **Map** button on the result screen: the scene seen from above, the way you faced at the start
+  pointing up. Floors (grey areas) and walls (grey lines) found by the camera, your sweep path
+  (blue) and where you are (white arrow), the heat of where sound comes from on the floor plane
+  (contrast-scaled, at three heights), the sources found as numbered discs coloured by band, the
+  marked test source (green), and rings every metre.
+- **Refusals instead of scattered sources** (from two tests in a car, one at 91 km/h):
+  - moving more than 4 m during or after a sweep: "You moved too far" (the method needs you, the
+    phone's surroundings and the sound to stay in one place);
+  - median coherence under 0.3 (the two mics hardly heard the same sound; that test had 0.19):
+    "Signal too weak or too diffuse", with what to change;
+- **Fewer false sources**: a further source must explain windows of its own, not the stronger
+  source's cones crossing again (simulated: one source at 3 m had given a ghost 1.24 m away
+  explaining 40% of the windows; now one source, 12 cm off), and peaks within 10° of each other
+  seen from the sweep are one source.
+- **Heat map** scaled by contrast (0 at the median, 1 at the best), so a flat fit no longer paints
+  the whole screen red; the median sound level is in Share.
+
 ### Version 0.10: 2D sweep panel, tracking warning
 
 - **The sweep guide is a small 2D panel**, like the calibration drawings, instead of lines drawn

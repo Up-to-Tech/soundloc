@@ -132,6 +132,15 @@ class SweepMathTest {
         println("heat map: ${(System.nanoTime() - t0) / 1_000_000} ms on this machine for ${meas.size} windows")
     }
 
+    @Test fun oneFarSourceIsOneSource() {
+        // far peaks smear along their ray: they must not come out as several sources side by side
+        seed = 314L
+        val far = doubleArrayOf(0.6, 1.1, -3.0)
+        val srcs = V.findSources(sweep(listOf(Src(far, 2000.0, 8000.0, 1.0)), bands = true), 0.15)
+        println("one far source: ${srcs.size} found, " + srcs.joinToString { "%.2f m off at ${it.point.joinToString { v -> "%.2f".format(v) }}, strength %.2f, fit %.2f, band ${it.band}".format(V.norm(V.sub(it.point, far)), it.strength, it.fit) })
+        assertTrue(srcs.size == 1)
+    }
+
     @Test fun noSourceAtTheEdgeOfTheSearch() {
         // cones that fit nothing (random cosines): nothing may be reported at the 8 m search limit
         seed = 99L
