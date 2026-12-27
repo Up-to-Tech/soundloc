@@ -25,6 +25,26 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.12: mini-map, intermittent sounds, mic source by measurement
+
+From a living-room test (fire crackling, a child in the next room, someone snoring; the app
+refused with a median coherence of 0.20 although it heard 7-21 crackles):
+
+- **Judged on the clear moments.** Intermittent sounds leave most windows empty, so the median was
+  the wrong test. A result is refused only with fewer than 12 clear windows (coherence ≥ 0.3) and
+  fewer than 6 clicks; Share gives the median, the 75th percentile and the clear-window count.
+- **Mini-map**, on by default (held: hidden; the Mini-map chip shows it again; tapped: the full
+  map). It fills in as the camera finds floors and walls, shows you and your path, and during and
+  after a sweep a layer of where the sound probably comes from, recomputed every 1.5 s from the last
+  200 windows. Before the mic order is settled it keeps the order that fits better so far
+  (simulated with swapped mics: 0.94 at the true source against 0.11 for the mirror image).
+- **Mic source by measurement.** The mic check measures each two-channel source's coherence on the
+  room's own sound (processing such as noise reduction lowers it) and ranks with it; **Next mic
+  source** in the mic report cycles through the others.
+- **Why tracking fails**: too dark, moving too fast, not enough detail in view (ARCore's reason),
+  on the panel and in the meters; the ghost phone now takes 12 s per loop.
+- **Save raw data** on every result, not only in the test bench.
+
 ### Version 0.11: map of the scene; honest refusals
 
 - **Map** button on the result screen: the scene seen from above, the way you faced at the start

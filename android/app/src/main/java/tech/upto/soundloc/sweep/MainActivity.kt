@@ -84,6 +84,10 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private lateinit var ill: Illustration
     private lateinit var live: LiveSweepView
     private lateinit var mapView: MapView
+    private lateinit var miniMap: MapView
+    private lateinit var miniChip: Button
+    private var miniOn = false
+    @Volatile private var miniBusy = false
     private var mapOpen = false
     /** Floors (false) and walls (true) found by ARCore, as world points; refreshed about once a second. */
     @Volatile private var planesSnap: List<Pair<Boolean, List<DoubleArray>>> = emptyList()
@@ -124,6 +128,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     @Volatile private var result: SweepMath.Result? = null
     @Volatile private var level = -120.0
     @Volatile private var tracking = false
+    @Volatile private var trackReason: String? = null
     private var frameClockIsBoot: Boolean? = null
     private var lastUi = 0L
 
@@ -146,8 +151,16 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         root.addView(live, FrameLayout.LayoutParams(dp(330f).toInt(), dp(187f).toInt(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { setMargins(0, 0, 0, dp(250f).toInt()) })
         heat = HeatView(this).apply { visibility = View.GONE }
         mapView = MapView(this).apply { visibility = View.GONE }
+        miniOn = getSharedPreferences("sweep", MODE_PRIVATE).getBoolean("minimap", true)
+        miniMap = MapView(this).apply { compact = true; visibility = View.GONE
+            setOnClickListener { toggleMap(result) }
+            setOnLongClickListener { setMini(false); true } }
+        miniChip = button(false).apply { text = "Mini-map"; textSize = 14f; visibility = View.GONE; setOnClickListener { setMini(true) } }
         root.addView(heat, FrameLayout.LayoutParams(-1, -1))
         root.addView(mapView, FrameLayout.LayoutParams(-1, -1).apply { setMargins(0, dp(150f).toInt(), 0, dp(150f).toInt()) })
+        root.addView(miniMap, FrameLayout.LayoutParams(dp(140f).toInt(), dp(140f).toInt(), Gravity.TOP or Gravity.START).apply { setMargins(dp(8f).toInt(), dp(290f).toInt(), 0, 0) })
+        root.addView(miniChip, FrameLayout.LayoutParams(-2, dp(44f).toInt(), Gravity.TOP or Gravity.START).apply { setMargins(dp(8f).toInt(), dp(290f).toInt(), 0, 0) })
+        gl.post(miniTick)
         repeat(4) { val o = MarkerView(this, Color.rgb(255, 214, 102)).apply { visibility = View.GONE }; others.add(o); root.addView(o, FrameLayout.LayoutParams(dp(200f).toInt(), dp(90f).toInt())) }
         marker = MarkerView(this).apply { visibility = View.GONE }
         root.addView(marker, FrameLayout.LayoutParams(dp(200f).toInt(), dp(90f).toInt()))
@@ -238,7 +251,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 sub.text = "Start the sound and keep it playing. Stand 1 to 2 m away, press Start sweep, then wave the phone in a big figure of eight, about a metre wide, tilting it as you go."
                 benchCase = null
                 buttons("Start sweep" to { newSweep() }, "Test bench" to { show(St.BENCH) },
-                    "Mic report" to { show(St.CHECK); report.text = reportLines.joinToString("\n"); buttons("Back" to { show(St.READY) }, "Share" to { share(reportLines.joinToString("\n")) }); title.text = "Microphone report"; sub.text = "" },
+                    "Mic report" to { showMicReport() },
                     "Finger snaps" to { show(St.CAL) }) }
             St.BENCH -> { benchCase = null; title.text = "Test bench · " + if (oneDevice) "one device" else "two devices"
                 sub.text = (if (oneDevice) "Only this phone: its own speakers, your knuckle and the sounds already in the room.\n1. Mic self-test with the phone's speakers\n2. Knock and household-sound tests, about 3 runs each\n3. Report card"
@@ -341,6 +354,24 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 }, 600)
             }
         }
+    }
+
+    private fun showMicReport() {
+        show(St.CHECK); report.text = reportLines.joinToString("\n"); title.text = "Microphone report"
+        sub.text = "Using ${choice?.sourceName}, ${choice?.deviceName}" + if (audio.stereoChoices.size > 1) ". Next mic source tries the others (${audio.stereoChoices.size} work)." else "."
+        buttons("Back" to { show(St.READY) }, "Share" to { share(reportLines.joinToString("\n")) },
+            "Next mic source" to { nextSource() })
+    }
+
+    /** Cycle through the sources that gave two channels; calibration is per source. */
+    private fun nextSource() {
+        val all = audio.stereoChoices; if (all.isEmpty()) return
+        val i = all.indexOfFirst { it.sourceName == choice?.sourceName && it.deviceName == choice?.deviceName }
+        val c = all[(i + 1) % all.size]; choice = c; audio.start(c)
+        val p = getSharedPreferences("sweep", MODE_PRIVATE)
+        calibrated = p.getString("calFor", "") == "${c.sourceName}|${c.deviceName}" && p.getBoolean("calibrated", false)
+        gl.postDelayed({ posVector = audio.pairVector; posAny = audio.pairAny ?: posAny; useGeometry(); showMicReport()
+            sub.text = "Now using ${c.sourceName}, ${c.deviceName}. " + sub.text }, 600)
     }
 
     /** Decide the mic pair's direction and spacing from the mic positions and the finger snaps. */
@@ -492,9 +523,10 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         val (w, t, n) = coverage(); val secs = n * 4096.0 / audio.fs
         fun bar(v: Double, goal: Double) = if (v >= goal) "✓" else "${(v / goal * 100).roundToInt()}%"
         meters.text = "Width ${"%.1f".format(w)} m ${bar(w, 0.8)}   Tilt ${t.roundToInt()}° ${bar(t, 40.0)}   Listened ${secs.roundToInt()} s ${bar(secs, 8.0)}\n" +
-            "Sound level ${level.roundToInt()} dB" + (if (clicks > 0) "   ·   $clicks clicks heard" else "") + if (!tracking) "   ·   tracking lost: move slowly, aim at something textured" else ""
+            "Sound level ${level.roundToInt()} dB" + (if (clicks > 0) "   ·   $clicks clicks heard" else "") + (trackReason?.let { "\nTracking lost: $it" } ?: "")
         val unstable = jumps > 3 || w > 1.8 || movedFar
-        live.warning = if (movedFar) "You are moving (in a vehicle?): stay in one place" else if (unstable) "Tracking unstable: aim at a still scene nearby, not through a window" else null
+        live.warning = if (movedFar) "You are moving (in a vehicle?): stay in one place" else trackReason?.let { "Tracking lost: $it" }
+            ?: if (unstable) "Tracking unstable: more light, move slower, aim at a still scene" else null
         if (unstable) meters.text = meters.text.toString() + "\nTracking unstable (${jumps} jumps): results will be wrong. Aim the camera at a nearby, still, textured scene; not through a window or in a moving car."
         val ready = w >= 0.5 && t >= 25 && n >= 60
         if (n > 20 && !ready) {
@@ -521,6 +553,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             val mdl = if (r != null) SweepMath.Model(used, spacing) else null
             // diagnostics: are the channel timings physical?  Coherence and where the best cones fall
             val qs = used.map { it.q }.sorted(); val medQ = if (qs.isEmpty()) 0.0 else qs[qs.size / 2]
+            val p75 = if (qs.isEmpty()) 0.0 else qs[qs.size * 3 / 4]; val goodWin = used.count { it.q >= 0.3 }
             val tops = used.mapNotNull { m -> m.cands.maxByOrNull { it.w }?.cos }
             val edge = if (tops.isEmpty()) 0.0 else tops.count { abs(it) > 0.9 }.toDouble() / tops.size
             val mid = if (tops.isEmpty()) 0.0 else tops.count { abs(it) < 0.1 }.toDouble() / tops.size
@@ -545,14 +578,15 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                     title.text = "No clear source found"
                     sub.text = "Nothing in the room fitted the sweep. A very low hum (under 700 Hz) is hard: pick a higher band in the strip if the sound has one, move closer, or sweep wider with more tilt."
                 }
-                val weak = medQ < 0.3
+                // intermittent sounds (crackling fire, voices, snoring) leave most windows empty: judge on the clear ones and the clicks
+                val weak = goodWin < 12 && clicks < 6
                 if (movedFar) {
                     title.text = "You moved too far during the sweep"
                     sub.text = "The phone travelled more than 4 m (in a vehicle?). The method needs you, the phone's surroundings and the sound to stay in one place."
                     sources = emptyList(); result = null
                 } else if (weak && r != null) {
                     title.text = "Signal too weak or too diffuse"
-                    sub.text = "The two mics hardly heard the same sound (median coherence ${"%.2f".format(medQ)}, 0.3 needed). Make the sound louder, come closer, or tap its band in the strip before sweeping."
+                    sub.text = "Only $goodWin clear moments and $clicks clicks (12 moments or 6 clicks needed). Sweep longer while the sound happens, come closer, tap its band in the strip, or try another mic source (Mic report → Next mic source)."
                     sources = emptyList(); result = null
                 }
                 if (r != null && !movedFar && !weak) { heat.visibility = View.VISIBLE; startHeat() }
@@ -561,14 +595,14 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 meters.text = ""
                 val sourceLines = if (r == null) emptyList() else srcs.mapIndexed { i, x -> "source ${i + 1}: ${"%.2f".format(SweepMath.norm(SweepMath.sub(x.point, r.centre)))} m from the sweep, ${bandName(x.band)} (${(x.bandShare * 100).roundToInt()}% of its support), strength ${(x.strength * 100).roundToInt()}%, fit ${"%.2f".format(x.fit)}" }
                 val lv = synchronized(levels) { levels.sorted() }; val medL = if (lv.isEmpty()) Double.NaN else lv[lv.size / 2]
-                val diag = "diagnostics: median coherence ${"%.2f".format(medQ)}; median level ${"%.0f".format(medL)} dB${if (movedFar) "; MOVED more than 4 m" else ""}; best cone at the ends (|cos|>0.9) ${(edge * 100).roundToInt()}% of windows, broadside (|cos|<0.1) ${(mid * 100).roundToInt()}%; clicks $clicks; band ${if (bandLo <= 200.0 && bandHi in 7999.0..8001.0) "all" else "${bandLo.roundToInt()}-${bandHi.roundToInt()} Hz"}"
+                val diag = "diagnostics: coherence median ${"%.2f".format(medQ)}, 75th percentile ${"%.2f".format(p75)}, clear windows $goodWin of ${used.size}; median level ${"%.0f".format(medL)} dB${if (movedFar) "; MOVED more than 4 m" else ""}; best cone at the ends (|cos|>0.9) ${(edge * 100).roundToInt()}% of windows, broadside (|cos|<0.1) ${(mid * 100).roundToInt()}%; clicks $clicks; band ${if (bandLo <= 200.0 && bandHi in 7999.0..8001.0) "all" else "${bandLo.roundToInt()}-${bandHi.roundToInt()} Hz"}"
                 val summary = { (listOf(r?.let { "SoundLoc Sweep result: ${"%.2f".format(it.distance)} m from the sweep, ±${(it.spread * 100).roundToInt()} cm, ${it.used} windows, ambiguity ${"%.2f".format(it.ambiguity)}" } ?: "SoundLoc Sweep: no result",
                     "mics: ${choice?.sourceName}, ${choice?.deviceName}; spacing ${"%.1f".format(spacing * 100)} cm, offset ${"%.1f".format(offset * 1e6)} µs",
                     "geometry: $geometry" + (r?.let { if (calibrated) "" else "; mic order from the sweep: ${if (it.flipped) "swapped" else "as listed"}, margin ${"%.2f".format(it.orderMargin)}" } ?: ""), "camera clock: ${if (frameClockIsBoot == true) "frame timestamps" else "update time"}", diag) + sourceLines + audio.activeReport).joinToString("\n") }
                 val more = { st = St.SWEEP; audio.sweeping = true; audio.events = true; result = null; marker.visibility = View.GONE; spectrum.visibility = View.VISIBLE; title.text = "Keep sweeping"; sub.text = "New windows are added to the earlier ones." }
-                val mapBtn = "Map" to { toggleMap(r) }
-                if (r == null || result == null) buttons("New sweep" to { newSweep() }, "Sweep more" to more, "Map" to { toggleMap(r) }, "Share" to { share(summary()) })
-                else buttons("Follow" to { startFollow() }, "Sweep more" to more, mapBtn, "Share" to { share(summary()) })
+                val save = "Save raw data" to { exportRun(null, r, srcs) }
+                if (r == null || result == null) buttons("New sweep" to { newSweep() }, "Map" to { toggleMap(r) }, "Share" to { share(summary()) }, save)
+                else buttons("Follow" to { startFollow() }, "Map" to { toggleMap(r) }, "Share" to { share(summary()) }, save)
             }
         }
     }
@@ -796,39 +830,77 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         for (i in v.indices) v[i] = if (top - med < 0.05f || top < SweepMath.MIN_FIT) 0f else ((v[i] - med) / (top - med)).coerceIn(0f, 1f)
     }
 
+    /** The sweep's frame (the way you faced at the start), or one built from where the camera looks now. */
+    private fun mapFrame(): GuideGeometry.Frame? = guideFrame ?: camSnap?.let { c ->
+        val f = camFwdSnap ?: doubleArrayOf(0.0, 0.0, -1.0); GuideGeometry.frame(c, doubleArrayOf(-f[0], -f[1], -f[2])) }
+
+    /** Everything the map shows around [centre], with a probability layer from [m] when given (n x n cells over +-[rh] m). */
+    private fun mapData(centre: DoubleArray, F: GuideGeometry.Frame, m: SweepMath.Model?, srcList: List<SweepMath.Source>, note: String,
+                        n: Int = 40, rh: Double = 4.0, heights: DoubleArray = doubleArrayOf(-0.5, 0.0, 0.5)): MapView.Data {
+        fun uv(p: DoubleArray): DoubleArray { val d = SweepMath.sub(p, centre); return doubleArrayOf(d[0] * F.right[0] + d[1] * F.right[1] + d[2] * F.right[2], d[0] * F.fwd[0] + d[1] * F.fwd[1] + d[2] * F.fwd[2]) }
+        val path = synchronized(poses) { poses.map { uv(it.pos) } }
+        val you = camSnap?.let { c -> val f = camFwdSnap ?: F.fwd; val a = uv(c); doubleArrayOf(a[0], a[1], Math.atan2(f[0] * F.right[0] + f[2] * F.right[2], f[0] * F.fwd[0] + f[2] * F.fwd[2])) }
+        val pl = planesSnap
+        val floors = pl.filter { !it.first }.map { q -> q.second.map { uv(it) } }; val walls = pl.filter { it.first }.map { q -> q.second.map { uv(it) } }
+        var heat = FloatArray(0)
+        if (m != null && m.rows >= 20) {
+            heat = FloatArray(n * n)
+            for (j in 0 until n) for (i in 0 until n) {
+                val u = -rh + (i + 0.5) * 2 * rh / n; val w = -rh + (j + 0.5) * 2 * rh / n; var best = 0.0
+                for (dy in heights) best = max(best, m.at(doubleArrayOf(centre[0] + F.right[0] * u + F.fwd[0] * w, centre[1] + dy, centre[2] + F.right[2] * u + F.fwd[2] * w)))
+                heat[j * n + i] = best.toFloat()
+            }
+            contrast(heat, srcList.firstOrNull()?.fit ?: 0.0)
+        }
+        return MapView.Data(path, you, heat, if (heat.isEmpty()) 0 else n, rh, srcList.map { Triple(uv(it.point), it.band, it.strength) }, benchTruths.map { uv(it) }, floors, walls, note)
+    }
+
     /** The map: the scene seen from above (see MapView). */
     private fun toggleMap(r: SweepMath.Result?) {
         mapOpen = !mapOpen
         mapView.visibility = if (mapOpen) View.VISIBLE else View.GONE
         if (!mapOpen) return
         val centre = r?.centre ?: synchronized(poses) { poses.lastOrNull()?.pos } ?: camSnap ?: return
-        val F = guideFrame ?: run { val c = camSnap ?: return; val f = camFwdSnap ?: doubleArrayOf(0.0, 0.0, -1.0); GuideGeometry.frame(c, doubleArrayOf(-f[0], -f[1], -f[2])) }
-        fun uv(p: DoubleArray): DoubleArray { val d = SweepMath.sub(p, centre); return doubleArrayOf(d[0] * F.right[0] + d[1] * F.right[1] + d[2] * F.right[2], d[0] * F.fwd[0] + d[1] * F.fwd[1] + d[2] * F.fwd[2]) }
-        val path = synchronized(poses) { poses.map { uv(it.pos) } }
-        val you = camSnap?.let { c -> val f = camFwdSnap ?: F.fwd; val a = uv(c); val h = Math.atan2(f[0] * F.right[0] + f[2] * F.right[2], f[0] * F.fwd[0] + f[2] * F.fwd[2]); doubleArrayOf(a[0], a[1], h) }
-        val srcs = sources.map { Triple(uv(it.point), it.band, it.strength) }
-        val truths = benchTruths.map { uv(it) }
-        val floors = planesSnap.filter { !it.first }.map { pl -> pl.second.map { uv(it) } }
-        val walls = planesSnap.filter { it.first }.map { pl -> pl.second.map { uv(it) } }
+        val F = mapFrame() ?: return
         val note = if (movedFar) "You moved more than 4 m: positions are not reliable" else if (result == null) "No reliable source: see the message above" else ""
-        mapView.data = MapView.Data(path, you, sources = srcs, truths = truths, floors = floors, walls = walls, note = note)
+        val srcs = sources
+        mapView.data = mapData(centre, F, null, srcs, note)
         val m = model ?: return
         if (result == null) return
-        thread {
-            val n = 40; val Rh = 4.0; val v = FloatArray(n * n)
-            for (j in 0 until n) for (i in 0 until n) {
-                val u = -Rh + (i + 0.5) * 2 * Rh / n; val w = -Rh + (j + 0.5) * 2 * Rh / n
-                var best = 0.0
-                for (dy in doubleArrayOf(-0.5, 0.0, 0.5)) {
-                    val pnt = doubleArrayOf(centre[0] + F.right[0] * u + F.fwd[0] * w, centre[1] + dy, centre[2] + F.right[2] * u + F.fwd[2] * w)
-                    best = max(best, m.at(pnt))
-                }
-                v[j * n + i] = best.toFloat()
-            }
-            contrast(v, sources.firstOrNull()?.fit ?: 0.0)
-            runOnUiThread { if (mapOpen) mapView.data = MapView.Data(path, you, v, n, Rh, srcs, truths, floors, walls, note) }
-        }
+        thread { val d = mapData(centre, F, m, srcs, note); runOnUiThread { if (mapOpen) mapView.data = d } }
     }
+
+    // ------------------------------------------------------------------ mini-map
+    private fun setMini(on: Boolean) { miniOn = on; getSharedPreferences("sweep", MODE_PRIVATE).edit().putBoolean("minimap", on).apply() }
+
+    /** About every 1.5 s: the mini-map rebuilt from the room the camera has found so far and, during and after a sweep,
+     *  where the sound probably comes from given what has been heard so far. */
+    private val miniTick: Runnable = object : Runnable { override fun run() {
+        gl.postDelayed(this, 1500)
+        val show = st == St.READY || st == St.SWEEP || st == St.RESULT || st == St.MARK
+        miniMap.visibility = if (show && miniOn && !mapOpen) View.VISIBLE else View.GONE
+        miniChip.visibility = if (show && !miniOn) View.VISIBLE else View.GONE
+        if (!show || !miniOn || mapOpen || miniBusy) return
+        val F = mapFrame() ?: return
+        val m = synchronized(meas) { meas.takeLast(200) }
+        val centre = result?.centre ?: if (m.isNotEmpty()) m.map { it.pos }.reduce { a, b -> SweepMath.add(a, b) }.let { SweepMath.scl(it, 1.0 / m.size) } else camSnap ?: return
+        val srcs = if (st == St.RESULT) sources else emptyList()
+        val resModel = if (st == St.RESULT) model else null
+        val live = st == St.SWEEP || following
+        miniBusy = true
+        thread {
+            try {
+                var mdl = resModel; var note = ""
+                if (mdl == null && live && m.size >= 30) {
+                    // before the mic order is settled, keep the order that fits better so far (the other is a mirror image)
+                    mdl = SweepMath.liveModel(m, spacing, calibrated, F.c)
+                    note = "listening: ${m.size} windows"
+                } else if (live) note = "listening…"
+                val d = mapData(centre, F, mdl, srcs, note, n = 24, rh = 3.0, heights = doubleArrayOf(0.0))
+                runOnUiThread { miniMap.data = d }
+            } finally { miniBusy = false }
+        }
+    } }
 
     private fun bandName(b: Int) = if (b in SweepMath.BAND_NAMES.indices) SweepMath.BAND_NAMES[b] else "picked band"
 
@@ -876,6 +948,13 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             val f = s.update(); bg.draw(f)
             val cam = f.camera
             tracking = cam.trackingState == TrackingState.TRACKING
+            trackReason = if (tracking) null else when (cam.trackingFailureReason) {
+                com.google.ar.core.TrackingFailureReason.INSUFFICIENT_LIGHT -> "too dark: turn on a light"
+                com.google.ar.core.TrackingFailureReason.EXCESSIVE_MOTION -> "moving too fast: slow down"
+                com.google.ar.core.TrackingFailureReason.INSUFFICIENT_FEATURES -> "not enough detail in view: aim at furniture or a textured wall"
+                com.google.ar.core.TrackingFailureReason.CAMERA_UNAVAILABLE -> "camera busy"
+                else -> "move slowly and aim at a still, lit, textured scene"
+            }
             if (tracking) {
                 val now = SystemClock.elapsedRealtimeNanos()
                 if (frameClockIsBoot == null && f.timestamp != 0L) frameClockIsBoot = abs(f.timestamp - now) < 1_000_000_000L

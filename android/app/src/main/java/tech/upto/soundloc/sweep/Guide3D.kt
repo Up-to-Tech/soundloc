@@ -37,7 +37,7 @@ object GuideGeometry {
     }
 
     /** Where the ghost phone is at time [t] (s) on an [period]-second loop, and its outline (4 corners). */
-    fun ghost(F: Frame, t: Double, period: Double = 8.0, w: Double = 1.0, h: Double = 0.5): Pair<DoubleArray, List<DoubleArray>> {
+    fun ghost(F: Frame, t: Double, period: Double = 12.0, w: Double = 1.0, h: Double = 0.5): Pair<DoubleArray, List<DoubleArray>> {
         val u = 2 * PI * ((t / period) % 1.0)
         val x0 = w / 2 * sin(u); val y0 = h / 2 * sin(2 * u)
         val roll = Math.toRadians(60.0) * sin(u / 2) * sin(u / 2); val pitch = Math.toRadians(25.0) * sin(3 * u)

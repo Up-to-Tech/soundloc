@@ -174,11 +174,13 @@ class AudioCapture(private val ctx: Context) {
             val ok = frames > fs / 2 && SweepMath.isStereo(a.copyOfRange(fs / 10, frames), b.copyOfRange(fs / 10, frames))
             var e0 = 0.0; var e1 = 0.0; for (i in 0 until frames) { e0 += a[i] * a[i]; e1 += b[i] * b[i] }
             val gap = if (e0 > 0 && e1 > 0) "%.1f dB".format(10 * log10(e0 / e1)) else "-"
-            report.add("$name, $dn: ${if (ok) "two separate channels ✓" else "one channel"} (level gap $gap)")
+            // how consistent the two channels are on the room's own sound: processing (noise reduction, stereo effects) lowers it
+            val coh = if (ok) SweepMath.tdoaMedian(a.copyOfRange(fs / 10, frames), b.copyOfRange(fs / 10, frames), fs.toDouble()).second else 0.0
+            report.add("$name, $dn: ${if (ok) "two separate channels ✓" else "one channel"} (level gap $gap${if (ok) ", coherence on the room's sound ${"%.2f".format(coh)}" else ""})")
             progress(report.last())
             if (ok) {
                 // Both physical mics active matters more than the source name: Samsung marks every channel "processed".
-                val rank = (if (direct) 20 else 0) + (if (bothMics) 10 else 0) + when { name.startsWith("unprocessed") -> 3; name == "camcorder" -> 2; name == "voice recognition" -> 1; else -> 0 }
+                val rank = (if (direct) 20 else 0) + (if (bothMics) 10 else 0) + (coh * 12).roundToInt() + when { name.startsWith("unprocessed") -> 3; name == "camcorder" -> 2; name == "voice recognition" -> 1; else -> 0 }
                 found.add(choice to rank)
                 if (direct) report.add("    channels map directly to single mics ✓")
             }

@@ -141,6 +141,15 @@ class SweepMathTest {
         assertTrue(srcs.size == 1)
     }
 
+    @Test fun liveMapPicksTheRightMicOrder() {
+        seed = 2718L
+        val meas = sweep(listOf(Src(target, 200.0, 8000.0, 1.0)), N = 60, flipAxis = true)   // mics taken the wrong way round
+        val m = V.liveModel(meas, 0.15, false, meas[0].pos)
+        val right = m.at(target); val mirror = SweepMath.Model(meas, 0.15).at(target)
+        println("live map: fit at the true source ${"%.2f".format(right)} (chosen order) vs ${"%.2f".format(mirror)} (as listed)")
+        assertTrue(right > 0.5 && right > mirror)
+    }
+
     @Test fun noSourceAtTheEdgeOfTheSearch() {
         // cones that fit nothing (random cosines): nothing may be reported at the 8 m search limit
         seed = 99L

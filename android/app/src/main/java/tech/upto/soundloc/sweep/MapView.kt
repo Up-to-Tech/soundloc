@@ -26,6 +26,8 @@ class MapView(c: Context) : View(c) {
         val walls: List<List<DoubleArray>> = emptyList(),
         val note: String = "")
 
+    /** Small corner version: no legend, smaller marks; tapping it opens the full map. */
+    var compact = false
     @Volatile var data = Data()
         set(v) { field = v; postInvalidate() }
 
@@ -35,11 +37,13 @@ class MapView(c: Context) : View(c) {
 
     override fun onDraw(cv: Canvas) {
         val d = data
-        cv.drawColor(Color.argb(235, 11, 15, 20))
-        // scale: everything within 8 m, at least 3 m around the centre
-        var R = 3.0
+        val k = if (compact) 0.55f else 1f
+        if (compact) { p.style = Paint.Style.FILL; p.color = Color.argb(200, 11, 15, 20); cv.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), 24f, 24f, p) }
+        else cv.drawColor(Color.argb(235, 11, 15, 20))
+        // scale: everything within 8 m, at least 3 m around the centre (2 m when small)
+        var R = if (compact) 2.0 else 3.0
         for (q in d.path + d.sources.map { it.first } + d.truths + listOfNotNull(d.you)) R = max(R, minOf(8.0, Math.hypot(q[0], q[1]) + 0.5))
-        val cx = width / 2f; val cy = height * 0.55f; val s = (minOf(width, height) * 0.45f / R).toFloat()
+        val cx = width / 2f; val cy = if (compact) height / 2f else height * 0.55f; val s = (minOf(width, height) * 0.45f / R).toFloat()
         fun X(u: Double) = (cx + u * s).toFloat()
         fun Y(v: Double) = (cy - v * s).toFloat()
         // heat
@@ -62,7 +66,7 @@ class MapView(c: Context) : View(c) {
         p.strokeWidth = 2f; p.color = Color.argb(110, 255, 255, 255); p.pathEffect = DashPathEffect(floatArrayOf(10f, 10f), 0f)
         txt.textSize = 24f; txt.color = Color.argb(170, 255, 255, 255)
         var r = 1.0
-        while (r <= R) { cv.drawCircle(cx, cy, (r * s).toFloat(), p); cv.drawText("${r.toInt()} m", X(r) + 6, cy - 6, txt); r += if (R > 5) 2.0 else 1.0 }
+        while (r <= R) { cv.drawCircle(cx, cy, (r * s).toFloat(), p); if (!compact) cv.drawText("${r.toInt()} m", X(r) + 6, cy - 6, txt); r += if (R > 5) 2.0 else 1.0 }
         p.pathEffect = null
         // the sweep's path and you
         if (d.path.size > 1) {
@@ -72,7 +76,7 @@ class MapView(c: Context) : View(c) {
         d.you?.let { y ->
             cv.save(); cv.translate(X(y[0]), Y(y[1])); cv.rotate(Math.toDegrees(y[2]).toFloat())
             p.style = Paint.Style.FILL; p.color = Color.WHITE
-            val tri = Path(); tri.moveTo(0f, -26f); tri.lineTo(16f, 16f); tri.lineTo(-16f, 16f); tri.close(); cv.drawPath(tri, p)
+            val tri = Path(); tri.moveTo(0f, -26f * k); tri.lineTo(16f * k, 16f * k); tri.lineTo(-16f * k, 16f * k); tri.close(); cv.drawPath(tri, p)
             cv.restore(); p.style = Paint.Style.STROKE
         }
         // marked test sources
@@ -82,10 +86,11 @@ class MapView(c: Context) : View(c) {
         txt.textSize = 28f; txt.color = Color.BLACK; txt.textAlign = Paint.Align.CENTER
         d.sources.forEachIndexed { i, (q, band, strength) ->
             p.style = Paint.Style.FILL; p.color = if (band in bandCol.indices) bandCol[band] else Color.WHITE
-            cv.drawCircle(X(q[0]), Y(q[1]), 18f + 8f * strength.toFloat(), p)
-            cv.drawText("${i + 1}", X(q[0]), Y(q[1]) + 10f, txt)
+            cv.drawCircle(X(q[0]), Y(q[1]), (18f + 8f * strength.toFloat()) * k, p)
+            if (!compact) cv.drawText("${i + 1}", X(q[0]), Y(q[1]) + 10f, txt)
         }
         p.style = Paint.Style.STROKE
+        if (compact) { txt.textAlign = Paint.Align.CENTER; txt.color = Color.WHITE; txt.textSize = 22f; cv.drawText(d.note.ifEmpty { "tap for the full map" }, cx, height - 12f, txt); p.style = Paint.Style.STROKE; return }
         // legend
         txt.textAlign = Paint.Align.LEFT; txt.color = Color.WHITE; txt.textSize = 28f
         var ly = height - 190f

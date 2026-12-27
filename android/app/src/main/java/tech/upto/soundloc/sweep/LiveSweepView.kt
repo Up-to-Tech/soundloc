@@ -48,7 +48,7 @@ class LiveSweepView(c: Context) : View(c) {
         cv.drawPath(p, st)
         // the ghost phone to copy
         val t = if (still) 1.3 else (android.os.SystemClock.uptimeMillis() - t0) / 1000.0
-        val u = 2 * PI * ((t / 8.0) % 1.0)
+        val u = 2 * PI * ((t / 12.0) % 1.0)
         phone(cv, X(0.5 * sin(u)), Y(0.25 * sin(2 * u)), (60 * sin(u / 2) * sin(u / 2)).toFloat(), (25 * sin(3 * u)).toFloat(), Color.WHITE, 5f)
         // where the phone really is
         val tr = synchronized(trail) { trail.toList() }

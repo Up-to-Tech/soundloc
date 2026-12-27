@@ -98,7 +98,7 @@ class Illustration(c: Context) : View(c) {
                 stroke.color = orange; stroke.strokeWidth = 6f
                 val p = Path(); for (i in 0..120) { val u = 2 * PI * i / 120; val x = 300 + 220 * sin(u).toFloat(); val y = 170 - 90 * sin(2 * u).toFloat(); if (i == 0) p.moveTo(x, y) else p.lineTo(x, y) }
                 cv.drawPath(p, stroke)
-                val u = 2 * PI * ((tt / 8.0) % 1.0)
+                val u = 2 * PI * ((tt / 12.0) % 1.0)
                 val roll = 60 * sin(u / 2) * sin(u / 2); val pitch = 25 * sin(3 * u)
                 phone(cv, 300 + 220 * sin(u).toFloat(), 170 - 90 * sin(2 * u).toFloat(), roll.toFloat(), 0.55f * cos(Math.toRadians(pitch)).toFloat().coerceAtLeast(0.7f))
             }

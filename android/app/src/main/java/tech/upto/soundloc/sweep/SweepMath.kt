@@ -300,6 +300,16 @@ object SweepMath {
      *  real sources 0.4-0.95. */
     const val MIN_FIT = 0.25
 
+    /** For a live map before the mic order is settled: the model of whichever order fits better so far
+     *  (the other one is a mirror image).  [around]: a point near the sweep, searched within 0.3-3 m. */
+    fun liveModel(meas: List<Meas>, spacing: Double, orderKnown: Boolean, around: DoubleArray): Model {
+        val a = Model(meas, spacing); if (orderKnown) return a
+        val b = Model(swapped(meas), spacing)
+        val dirs = sphere(300); val radii = doubleArrayOf(0.3, 0.6, 1.0, 1.6, 2.4, 3.0)
+        fun peak(x: Model) = radii.maxOf { r -> dirs.maxOf { u -> x.at(add(around, scl(u, r)), x.sigma * 2) } }
+        return if (peak(b) > peak(a)) b else a
+    }
+
     data class Source(val point: DoubleArray, val fit: Double, val strength: Double, val band: Int, val bandShare: Double)
 
     /** All the distinct sound sources the sweep supports, strongest first (up to [maxN]). */
