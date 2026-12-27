@@ -150,6 +150,53 @@ class SweepMathTest {
         assertTrue(right > 0.5 && right > mirror)
     }
 
+    /** 30 s of sweeping (three loops): A heard 0-8 s and 20-26 s, B only 12-17 s, room noise (random cones) otherwise. */
+    private fun intermittent(): Triple<List<SweepMath.Meas>, DoubleArray, DoubleArray> {
+        val A = doubleArrayOf(0.35, 1.0, -1.6); val B = doubleArrayOf(-1.1, 0.5, -1.0)
+        seed = 4242L
+        val sA = sweep(listOf(Src(A, 2000.0, 8000.0, 1.0)), bands = true)
+        val sB = sweep(listOf(Src(B, 700.0, 2000.0, 1.0)), bands = true)
+        val P = path(120, doubleArrayOf(0.0, 0.15, 0.0))
+        val out = (0 until 360).map { j ->
+            val i = j % 120; val t = j * 4096.0 / 48000
+            val m = when { t < 8 || (t >= 20 && t < 26) -> sA[i]; t >= 12 && t < 17 -> sB[i]
+                else -> SweepMath.Meas(P.mid[i], P.axis[i], listOf(SweepMath.Cand(2 * rnd() - 1, 0.3, 0)), 0.15) }
+            m.copy(t = t)
+        }
+        return Triple(out, A, B)
+    }
+
+    @Test fun soundsThatComeAndGoAreFoundOverTime() {
+        val (meas, A, B) = intermittent()
+        val whole = V.findSources(meas, 0.15)
+        val timed = V.findSourcesOverTime(meas, 0.15)
+        fun near(p: DoubleArray) = timed.minOfOrNull { V.norm(V.sub(it.src.point, p)) } ?: 99.0
+        println("come and go: whole sweep ${whole.size} sources " + whole.joinToString { "%.2f m from A, %.2f m from B, fit %.2f".format(V.norm(V.sub(it.point, A)), V.norm(V.sub(it.point, B)), it.fit) })
+        for (x in timed) println("come and go: timed %.2f m from A, %.2f m from B, fit %.2f, heard %.0f%% %s".format(V.norm(V.sub(x.src.point, A)), V.norm(V.sub(x.src.point, B)), x.src.fit, x.activeShare * 100,
+            x.spans.joinToString { "%.0f-%.0f s".format(it.first, it.second) }))
+        assertTrue("A found over time", near(A) < 0.4)
+        assertTrue("B found over time", near(B) < 0.4)
+        val b = timed.minByOrNull { V.norm(V.sub(it.src.point, B)) }!!
+        assertTrue("B heard around 12-17 s", b.spans.any { it.first <= 15 && it.second >= 14 } && b.activeShare < 0.6)
+    }
+
+    @Test fun swappingKeepsBandsAndTimes() {
+        val m = SweepMath.Meas(doubleArrayOf(0.0, 0.0, 0.0), doubleArrayOf(0.0, 1.0, 0.0), listOf(SweepMath.Cand(0.3, 1.0, 2)), 0.5, 12.5)
+        val s = V.swapped(listOf(m))[0]
+        assertTrue(s.cands[0].band == 2 && s.cands[0].cos == -0.3 && s.t == 12.5 && s.q == 0.5)
+    }
+
+    @Test fun noiseOverTimeGivesNoSource() {
+        for (k in 1..3) {
+            seed = 500L + k
+            val P = path(120, doubleArrayOf(0.0, 0.15, 0.0))
+            val meas = (0 until 360).map { j -> SweepMath.Meas(P.mid[j % 120], P.axis[j % 120], listOf(SweepMath.Cand(2 * rnd() - 1, 1.0, 0)), 1.0, j * 4096.0 / 48000) }
+            val timed = V.findSourcesOverTime(meas, 0.15)
+            println("noise over time, draw $k: ${timed.size} sources, fits ${timed.map { "%.2f".format(it.src.fit) }}")
+            assertTrue("random cones over time must give no source", timed.isEmpty())
+        }
+    }
+
     @Test fun noSourceAtTheEdgeOfTheSearch() {
         // cones that fit nothing (random cosines): nothing may be reported at the 8 m search limit
         seed = 99L

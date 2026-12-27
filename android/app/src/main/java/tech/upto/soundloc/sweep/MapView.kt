@@ -16,6 +16,8 @@ import kotlin.math.max
  * from the centre of the sweep.
  */
 class MapView(c: Context) : View(c) {
+    /** A source from an earlier sweep: where (u, v), band, and a label such as "×3 · 2 min ago". */
+    class Mem(val at: DoubleArray, val band: Int, val label: String)
     class Data(
         val path: List<DoubleArray> = emptyList(),            // u, v
         val you: DoubleArray? = null,                         // u, v, heading (rad, 0 = forward, + = right)
@@ -24,7 +26,8 @@ class MapView(c: Context) : View(c) {
         val truths: List<DoubleArray> = emptyList(),
         val floors: List<List<DoubleArray>> = emptyList(),    // polygons (u, v)
         val walls: List<List<DoubleArray>> = emptyList(),
-        val note: String = "")
+        val note: String = "",
+        val memory: List<Mem> = emptyList())
 
     /** Small corner version: no legend, smaller marks; tapping it opens the full map. */
     var compact = false
@@ -82,6 +85,14 @@ class MapView(c: Context) : View(c) {
         // marked test sources
         p.color = Color.rgb(95, 211, 154); p.strokeWidth = 7f
         for (t in d.truths) { cv.drawLine(X(t[0]) - 16, Y(t[1]) - 16, X(t[0]) + 16, Y(t[1]) + 16, p); cv.drawLine(X(t[0]) + 16, Y(t[1]) - 16, X(t[0]) - 16, Y(t[1]) + 16, p) }
+        // sources from earlier sweeps: rings
+        p.style = Paint.Style.STROKE; p.strokeWidth = 5f * k
+        txt.textSize = if (compact) 18f else 24f; txt.textAlign = Paint.Align.CENTER
+        for (m in d.memory) {
+            p.color = if (m.band in bandCol.indices) bandCol[m.band] else Color.WHITE
+            cv.drawCircle(X(m.at[0]), Y(m.at[1]), 18f * k, p)
+            if (!compact) { txt.color = Color.WHITE; cv.drawText(m.label, X(m.at[0]), Y(m.at[1]) + 46f, txt) }
+        }
         // sources found
         txt.textSize = 28f; txt.color = Color.BLACK; txt.textAlign = Paint.Align.CENTER
         d.sources.forEachIndexed { i, (q, band, strength) ->
@@ -93,7 +104,7 @@ class MapView(c: Context) : View(c) {
         if (compact) { txt.textAlign = Paint.Align.CENTER; txt.color = Color.WHITE; txt.textSize = 22f; cv.drawText(d.note.ifEmpty { "tap for the full map" }, cx, height - 12f, txt); p.style = Paint.Style.STROKE; return }
         // legend
         txt.textAlign = Paint.Align.LEFT; txt.color = Color.WHITE; txt.textSize = 28f
-        var ly = height - 190f
+        var ly = height - 228f
         cv.drawText("Seen from above · the way you faced is up", 30f, ly, txt); ly += 38f
         val names = listOf("low hum", "mid", "whine", "hiss")
         var lx = 30f
@@ -102,6 +113,8 @@ class MapView(c: Context) : View(c) {
         p.color = Color.rgb(89, 182, 255); cv.drawRect(30f, ly - 14, 60f, ly - 8, p); cv.drawText("your path", 70f, ly, txt)
         p.color = Color.argb(160, 200, 200, 200); cv.drawRect(230f, ly - 18, 260f, ly - 4, p); cv.drawText("floor, walls", 270f, ly, txt)
         p.color = Color.rgb(95, 211, 154); cv.drawRect(470f, ly - 14, 500f, ly - 8, p); cv.drawText("marked", 510f, ly, txt)
+        ly += 38f; p.style = Paint.Style.STROKE; p.strokeWidth = 4f; p.color = Color.WHITE; cv.drawCircle(42f, ly - 9, 11f, p); p.style = Paint.Style.FILL
+        cv.drawText("earlier sweep · tap: close · hold: forget earlier sweeps", 70f, ly, txt)
         if (d.note.isNotEmpty()) { ly += 38f; txt.color = Color.rgb(255, 138, 76); cv.drawText(d.note, 30f, ly, txt) }
         p.style = Paint.Style.STROKE
     }

@@ -25,6 +25,29 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.13: memory over time and place; automatic calibration
+
+From a test where the live map spotted noises but Locate found nothing: the fire, voices and
+snoring each come and go, so over a whole sweep none explains 25% of the windows.
+
+- **Sources found over time.** The sweep is cut into 6 s segments (half overlapping); sources are
+  found in each, matched across segments by place (50 cm or 12°), and kept when heard in two
+  segments or very clearly (fit 0.6) in one, then refined on the windows where they are heard.
+  Simulated 30 s sweep, A heard 0-8 and 20-26 s, B only 12-17 s, room noise otherwise: the whole
+  sweep finds only A; over time both are found, 4 cm off each, B "heard 9-18 s". Random cones over
+  30 s give no source (3 draws).
+- **When each was heard**: a strip per source, one mark per 3 s (▮ heard, ▯ not), on the result
+  screen and in Share.
+- **Memory of the scene**: every sweep's sources and floor heat are kept in world coordinates for
+  the camera session (heat fades by half every 10 min); the map and the mini-map show earlier
+  sources as rings ("×3 · 2 min ago") and the remembered heat under the current one. On the full map
+  tap closes, hold forgets earlier sweeps.
+- **Automatic calibration** (first choice): flat on a table, the phone plays clicks through its own
+  speakers and measures the effective spacing (the self-test that gave -20/+17 cm on the S26 Ultra);
+  finger snaps stay as an option. A snap result of 0.0 cm now says why (same sound on both channels).
+  Skipping no longer brings the calibration back at every launch.
+- Fix: swapping the mic order dropped each window's band, which broke per-band sources after a flip.
+
 ### Version 0.12: mini-map, intermittent sounds, mic source by measurement
 
 From a living-room test (fire crackling, a child in the next room, someone snoring; the app

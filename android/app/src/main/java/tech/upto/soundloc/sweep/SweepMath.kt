@@ -13,7 +13,8 @@ object SweepMath {
     /** A candidate cosine with its weight, and the frequency band (index in [BANDS]) it came from, or -1. */
     data class Cand(val cos: Double, val w: Double, val band: Int = -1)
     /** One measurement: where the mics were, the channel-0 -> channel-1 axis, the candidate cosines, and a quality 0..1. */
-    data class Meas(val pos: DoubleArray, val axis: DoubleArray, val cands: List<Cand>, val q: Double = 1.0)
+    /** One window or click: mic midpoint, mic axis, candidate cosines, coherence, and time in seconds (for sounds that come and go). */
+    data class Meas(val pos: DoubleArray, val axis: DoubleArray, val cands: List<Cand>, val q: Double = 1.0, val t: Double = 0.0)
     data class Result(val point: DoubleArray, val distance: Double, val spread: Double,
                       val ambiguity: Double, val used: Int, val centre: DoubleArray, val score: Double = 0.0,
                       val flipped: Boolean = false, val orderMargin: Double = 0.0)
@@ -228,7 +229,7 @@ object SweepMath {
     }
 
     /** The same measurements with the two mics swapped: every cosine changes sign. */
-    fun swapped(meas: List<Meas>) = meas.map { m -> Meas(m.pos, m.axis, m.cands.map { Cand(-it.cos, it.w) }, m.q) }
+    fun swapped(meas: List<Meas>) = meas.map { m -> Meas(m.pos, m.axis, m.cands.map { Cand(-it.cos, it.w, it.band) }, m.q, m.t) }
 
     /** Solve with both mic orders and keep the one that fits the sweep better (no calibration needed).
      *  orderMargin: how much better, 0..1; under ~0.1 the order is unclear. */
@@ -313,7 +314,7 @@ object SweepMath {
     data class Source(val point: DoubleArray, val fit: Double, val strength: Double, val band: Int, val bandShare: Double)
 
     /** All the distinct sound sources the sweep supports, strongest first (up to [maxN]). */
-    fun findSources(meas: List<Meas>, spacing: Double, maxN: Int = 5, rMax: Double = 8.0): List<Source> {
+    fun findSources(meas: List<Meas>, spacing: Double, maxN: Int = 5, rMax: Double = 8.0, minFit: Double = MIN_FIT): List<Source> {
         val M = Model(meas, spacing)
         if (M.rows < 6) return emptyList()
         val U = sphere(900); val nR = 24
@@ -342,16 +343,100 @@ object SweepMath {
         for (f in found) {
             if (kept.any { same(it.second, f.second) }) continue
             // a further source must explain windows of its own, not the stronger sources' cones crossing again
-            if (kept.isNotEmpty()) { val own = M.atExcluding(f.second, kept.map { it.second }); if (own < max(MIN_FIT, 0.4 * kept[0].first)) continue }
+            if (kept.isNotEmpty()) { val own = M.atExcluding(f.second, kept.map { it.second }); if (own < max(minFit, 0.4 * kept[0].first)) continue }
             kept.add(f)
         }
         found.clear(); found.addAll(kept)
         val best = found.firstOrNull()?.first ?: return emptyList()
         // a point at the edge of the search is not a source: nothing fitted inside
-        return found.filter { it.first >= 0.4 * best && it.first > MIN_FIT && norm(sub(it.second, M.centre)) < 0.9 * rMax }.take(maxN).map { (f, x) ->
+        return found.filter { it.first >= 0.4 * best && it.first > minFit && norm(sub(it.second, M.centre)) < 0.9 * rMax }.take(maxN).map { (f, x) ->
             val shares = BANDS.indices.map { M.inBand(x, it) }
             val b = shares.indices.maxByOrNull { shares[it] } ?: -1
             Source(x, f, f / best, if (shares.isEmpty() || shares[b] <= 0) -1 else b, if (b >= 0) shares[b] / max(1e-9, shares.sum()) else 0.0)
+        }
+    }
+
+    /** A source heard only part of the time: where, how well it fits while it is heard, and when. */
+    data class TimedSource(val src: Source, val activeShare: Double, val spans: List<Pair<Double, Double>>, val segments: Int)
+
+    /** Fit a segment needs: fewer windows, so chance fits run higher than over a whole sweep. */
+    const val SEG_MIN_FIT = 0.4
+
+    /**
+     * Sounds that come and go (a crackling fire, voices, snoring) are each heard in a small share of a sweep,
+     * so over the whole sweep none explains [MIN_FIT] of the windows.  Here the sweep is cut into overlapping
+     * segments of [segS] seconds; sources are found in each, matched across segments by place, and kept if
+     * they are heard in at least two segments or very clearly in one.  Their fit is then measured over the
+     * windows of the segments where they are heard.  [baseline]: sources already found over the whole sweep.
+     */
+    fun findSourcesOverTime(meas: List<Meas>, spacing: Double, segS: Double = 6.0, rMax: Double = 8.0): List<TimedSource> {
+        if (meas.size < 40) return emptyList()
+        val t0 = meas.minOf { it.t }; val t1 = meas.maxOf { it.t }
+        val centre = meas.map { it.pos }.reduce { a, b -> add(a, b) }.let { scl(it, 1.0 / meas.size) }
+        fun same(a: DoubleArray, b: DoubleArray): Boolean { val u = unit(sub(a, centre)); val v = unit(sub(b, centre))
+            return norm(sub(a, b)) < 0.5 || u[0] * v[0] + u[1] * v[1] + u[2] * v[2] > cos(Math.toRadians(12.0)) }
+        class Seg(val a: Double, val b: Double, val m: List<Meas>)
+        val segs = ArrayList<Seg>()
+        var a = t0
+        while (a < t1 - segS * 0.5 || segs.isEmpty()) {
+            val b = a + segS; val m = meas.filter { it.t >= a && it.t < b }
+            if (m.size >= 30) segs.add(Seg(a, b, m))
+            a += segS / 2; if (a >= t1) break
+        }
+        if (segs.size < 2) return emptyList()
+        // the whole sweep's spread must be there in a segment too: a near-still segment cannot triangulate
+        class Hit(val seg: Int, val src: Source)
+        val hits = ArrayList<Hit>()
+        for ((i, sg) in segs.withIndex()) {
+            val lo = DoubleArray(3) { 1e9 }; val hi = DoubleArray(3) { -1e9 }
+            for (x in sg.m) for (k in 0..2) { lo[k] = min(lo[k], x.pos[k]); hi[k] = max(hi[k], x.pos[k]) }
+            if (norm(sub(hi, lo)) < 0.3) continue
+            for (s in findSources(sg.m, spacing, maxN = 3, rMax = rMax, minFit = SEG_MIN_FIT)) hits.add(Hit(i, s))
+        }
+        // clusters by place, strongest hits first
+        val clusters = ArrayList<MutableList<Hit>>()
+        for (h in hits.sortedByDescending { it.src.fit }) {
+            val c = clusters.firstOrNull { cl -> same(cl[0].src.point, h.src.point) }
+            if (c == null) clusters.add(mutableListOf(h)) else if (c.none { it.seg == h.seg }) c.add(h)
+        }
+        val out = ArrayList<TimedSource>()
+        for (cl in clusters) {
+            val best = cl.maxOf { it.src.fit }
+            if (cl.size < 2 && best < 0.6) continue
+            // place: fit-weighted mean of the hits, then refined on the windows of the segments where it is heard
+            var p = DoubleArray(3); var wsum = 0.0
+            for (h in cl) { p = add(p, scl(h.src.point, h.src.fit)); wsum += h.src.fit }
+            p = scl(p, 1 / wsum)
+            val segIdx = cl.map { it.seg }.toSortedSet()
+            val active = segIdx.flatMap { segs[it].m }.distinct()
+            val M = Model(active, spacing)
+            val r = nelderMead({ if (norm(sub(it, M.centre)) > rMax) 0.0 else -M.at(it) }, p, 0.05, 400)
+            val fit = -r.second
+            if (fit < SEG_MIN_FIT || norm(sub(r.first, centre)) > 0.9 * rMax) continue
+            val shares = BANDS.indices.map { M.inBand(r.first, it) }
+            val bnd = shares.indices.maxByOrNull { shares[it] } ?: -1
+            // spans: merge overlapping active segments
+            val spans = ArrayList<Pair<Double, Double>>()
+            for (i in segIdx) { val sa = segs[i].a - t0; val sb = min(segs[i].b, t1) - t0
+                if (spans.isNotEmpty() && sa <= spans.last().second) spans[spans.size - 1] = Pair(spans.last().first, max(spans.last().second, sb)) else spans.add(Pair(sa, sb)) }
+            val dur = max(1e-6, t1 - t0)
+            out.add(TimedSource(Source(r.first, fit, 0.0, if (shares.isEmpty() || shares[bnd] <= 0) -1 else bnd, if (bnd >= 0) shares[bnd] / max(1e-9, shares.sum()) else 0.0),
+                (spans.sumOf { it.second - it.first } / dur).coerceAtMost(1.0), spans, segIdx.size))
+        }
+        // one entry per place
+        val kept = ArrayList<TimedSource>()
+        for (x in out.sortedByDescending { it.src.fit * sqrt(it.segments.toDouble()) }) if (kept.none { same(it.src.point, x.src.point) }) kept.add(x)
+        val top = kept.firstOrNull()?.src?.fit ?: return emptyList()
+        return kept.take(5).map { it.copy(src = it.src.copy(strength = it.src.fit / top)) }
+    }
+
+    /** When a source at [point] was heard: one flag per [binS] seconds, set when the windows of that stretch fit it. */
+    fun activity(meas: List<Meas>, point: DoubleArray, spacing: Double, binS: Double = 3.0): List<Boolean> {
+        if (meas.isEmpty()) return emptyList()
+        val t0 = meas.minOf { it.t }; val n = max(1, ceil((meas.maxOf { it.t } - t0 + 1e-6) / binS).toInt())
+        return (0 until min(n, 40)).map { k ->
+            val m = meas.filter { it.t >= t0 + k * binS && it.t < t0 + (k + 1) * binS }
+            m.size >= 8 && Model(m, spacing).at(point) >= 0.3
         }
     }
 
