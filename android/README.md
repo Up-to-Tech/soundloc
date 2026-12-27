@@ -25,6 +25,25 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.9: a drawing for every step; fewer false sources
+
+- **Illustrations** for each calibration and capture step, animated (still when animations are
+  off), with a progress bar while measuring: phone flat with clicks from each end (self-test);
+  top, bottom or screen towards the speaker, 30-50 cm (mic physics test); where to snap (above,
+  below); the camera touching the speaker, spot or source (marking); a view from above with the
+  ring to stand on (step back); the knuckle and the moving phone (knock test, also in a corner
+  during that capture); the figure of eight before a sweep (the 3D guide takes over during it).
+- **From the first household-sound test** (S26 Ultra: a low hum, answer at the 8 m search limit,
+  ±491 cm, sources fitting 0.20-0.36):
+  - the low band (0.2-0.7 kHz) now counts 0.35, the 0.7-2 kHz band 0.7: their wavelengths are
+    0.5-1.7 m against a ~15-20 cm spacing, so their cones are broad and room modes mislead them;
+  - a point at the edge of the search is never a source, and a source must explain at least 25%
+    of the windows (random cones reach about 14% in simulation, real sources 43-94%); otherwise
+    the app says "No clear source found" and suggests a higher band, coming closer or a wider sweep;
+  - snaps that measure more than the straight mic spacing are expected (19.6 against 14.0 cm on
+    the S26: sound goes around the body): the snap value becomes the effective spacing and the
+    direction comes from the mic positions; the self-test sets the same effective spacing.
+
 ### Version 0.8: 3D guide
 
 First self-test on a Galaxy S26 Ultra: the camcorder and unprocessed sources gave -20.0 cm and

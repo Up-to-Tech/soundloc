@@ -81,7 +81,11 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private val lines = Lines()
     @Volatile private var guideFrame: GuideGeometry.Frame? = null
     @Volatile private var guideT0 = 0L
-    private lateinit var guideView: SweepGuideView
+    private lateinit var ill: Illustration
+    private fun illCompact(on: Boolean) {
+        ill.layoutParams = if (on) FrameLayout.LayoutParams(dp(220f).toInt(), dp(154f).toInt(), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(210f).toInt(), dp(8f).toInt(), 0) }
+                           else FrameLayout.LayoutParams(dp(330f).toInt(), dp(231f).toInt(), Gravity.CENTER)
+    }
 
     private var session: Session? = null
     private var installRequested = false
@@ -97,6 +101,8 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private var calibrated = false
     private var posVector: DoubleArray? = null
     private var posAny: DoubleArray? = null
+    /** Effective spacing from the self-test (paths around the body), metres; null until measured. */
+    private var selfSpacing: Double? = null
     private val calTaus = ArrayList<Double>()
 
     private class Pose(val t: Long, val pos: DoubleArray, val axis: DoubleArray, val cam: DoubleArray = DoubleArray(3), val q: FloatArray = FloatArray(4))
@@ -121,8 +127,8 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             setEGLConfigChooser(8, 8, 8, 8, 16, 0); setRenderer(this@MainActivity); renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
         root.addView(gl, FrameLayout.LayoutParams(-1, -1))
-        guideView = SweepGuideView(this).apply { visibility = View.GONE }
-        root.addView(guideView, FrameLayout.LayoutParams(dp(300f).toInt(), dp(210f).toInt(), Gravity.CENTER))
+        ill = Illustration(this).apply { visibility = View.GONE }
+        root.addView(ill, FrameLayout.LayoutParams(dp(330f).toInt(), dp(231f).toInt(), Gravity.CENTER))
         heat = HeatView(this).apply { visibility = View.GONE }
         root.addView(heat, FrameLayout.LayoutParams(-1, -1))
         repeat(4) { val o = MarkerView(this, Color.rgb(255, 214, 102)).apply { visibility = View.GONE }; others.add(o); root.addView(o, FrameLayout.LayoutParams(dp(200f).toInt(), dp(90f).toInt())) }
@@ -191,7 +197,12 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
 
     private fun show(s: St) {
         st = s; following = false
-        guideView.visibility = if (s == St.READY) View.VISIBLE else View.GONE
+        illCompact(false)
+        when (s) {
+            St.READY -> ill.set(Illustration.Scene.SWEEP, listOf("Move like this: about 1 m wide,", "rolling and tipping the phone"))
+            St.SWEEP -> if (benchCase?.id == "knock") { illCompact(true); ill.set(Illustration.Scene.KNOCK) } else ill.set(Illustration.Scene.NONE)
+            else -> ill.set(Illustration.Scene.NONE)
+        }
         spectrum.visibility = if (s == St.READY || s == St.SWEEP) View.VISIBLE else View.GONE
         audio.events = s == St.SWEEP
         reportBox.visibility = if (s == St.CHECK || s == St.NOMIC || s == St.MIC || s == St.REPORT) View.VISIBLE else View.GONE
@@ -334,18 +345,19 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             // and the spacing they measure tells whether the channels behave like the two physical mics.
             val d = if (Math.signum(pa[1]) == Math.signum(spacing)) pa else SweepMath.scl(pa, -1.0)
             val expected = abs(d[1]); val measured = abs(spacing)
-            if (abs(measured - expected) < 0.035) {
-                axisDevice = SweepMath.unit(d); spacing = SweepMath.norm(d)
-                geometry = "mic positions ordered by snaps: ${"%.1f".format(spacing * 100)} cm (snaps ${"%.1f".format(measured * 100)} cm, expected ${"%.1f".format(expected * 100)} cm)"
-                return "Mics ${"%.1f".format(spacing * 100)} cm apart; your snaps match their positions ✓."
+            // snaps from the ends reach the far mic around the body: longer than the straight spacing (S26: 19.6 vs 14.0 cm)
+            if (measured > expected - 0.015 && measured < expected + 0.08) {
+                axisDevice = SweepMath.unit(d); spacing = measured
+                geometry = "direction from the mic positions, order and effective spacing ${"%.1f".format(measured * 100)} cm from the snaps (straight spacing ${"%.1f".format(expected * 100)} cm; sound goes around the body)"
+                return "Mics measured: ${"%.1f".format(measured * 100)} cm effective spacing ✓."
             }
             axisDevice = doubleArrayOf(0.0, 1.0, 0.0)
-            geometry = "WARNING snaps ${"%.1f".format(measured * 100)} cm but mic positions give ${"%.1f".format(expected * 100)} cm: channels probably processed"
-            return "Warning: your snaps measured ${"%.1f".format(measured * 100)} cm between the mics, but they are ${"%.1f".format(expected * 100)} cm apart. This mic source is probably processed, so results may be wrong. Measure again, snapping close to the very top and bottom edges."
+            geometry = "WARNING snaps ${"%.1f".format(measured * 100)} cm, mic positions ${"%.1f".format(expected * 100)} cm: outside the expected range"
+            return "Warning: your snaps measured ${"%.1f".format(measured * 100)} cm between the mics; ${"%.1f".format(expected * 100)} to ${"%.1f".format(expected * 100 + 8)} cm was expected. Measure again, snapping close to the very top and bottom edges, in line with the phone."
         }
         if (pa != null && !calibrated) {
-            axisDevice = SweepMath.unit(pa); spacing = SweepMath.norm(pa); offset = 0.0
-            geometry = "mic positions, ${"%.1f".format(spacing * 100)} cm; mic order decided by the sweep"
+            axisDevice = SweepMath.unit(pa); spacing = selfSpacing ?: SweepMath.norm(pa); offset = 0.0
+            geometry = "direction from the mic positions, spacing ${"%.1f".format(spacing * 100)} cm (${if (selfSpacing != null) "effective, from the self-test" else "straight"}); mic order decided by the sweep"
             return "Mics ${"%.1f".format(spacing * 100)} cm apart; the sweep will decide which is which."
         }
         axisDevice = doubleArrayOf(0.0, 1.0, 0.0)
@@ -368,11 +380,15 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         val k = calTaus.size
         title.text = "Optional: measure the mics (${k}/4)"
         sub.text = "Hold the phone upright. Tap the button, then snap your fingers about 10 cm ${calNames[k]} of the phone, in line with it. Or skip: the app then decides the mic order from your sweep."
+        ill.set(if (k < 2) Illustration.Scene.SNAP_TOP else Illustration.Scene.SNAP_BOTTOM, listOf("Snap ${calNames[k]}"))
         buttons("Tap, then snap ${calNames[k]}" to { startCalWindow() }, "Skip" to { calibrated = false; useGeometry(); show(St.READY) })
     }
     private fun startCalWindow() {
         calBest = Double.NaN; calBestE = 0.0; calUntil = SystemClock.elapsedRealtime() + 3000
         title.text = "Snap now, ${calNames[calTaus.size]}"; buttons()
+        val start = SystemClock.uptimeMillis()
+        val tick = object : Runnable { override fun run() { val p = (SystemClock.uptimeMillis() - start) / 3000f; if (p < 1f && st == St.CAL) { ill.progress = p; gl.postDelayed(this, 80) } } }
+        gl.post(tick)
         gl.postDelayed({
             calUntil = 0L
             if (calBest.isNaN()) { sub.text = "No snap heard. Try again, a little louder."; calStep(); return@postDelayed }
@@ -476,6 +492,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 orderSign = -orderSign
             }
             val used = if (r != null && r.flipped) SweepMath.swapped(thin) else thin
+            val atEdge = r != null && r.distance > 7.0
             val srcs = if (r != null) SweepMath.findSources(used, spacing) else emptyList()
             val mdl = if (r != null) SweepMath.Model(used, spacing) else null
             // diagnostics: are the channel timings physical?  Coherence and where the best cones fall
@@ -485,7 +502,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             val mid = if (tops.isEmpty()) 0.0 else tops.count { abs(it) < 0.1 }.toDouble() / tops.size
             runOnUiThread {
                 sources = srcs; model = mdl
-                result = if (r != null && srcs.isNotEmpty()) r.copy(point = srcs[0].point) else r; st = St.RESULT
+                result = if (r != null && srcs.isNotEmpty()) r.copy(point = srcs[0].point) else if (atEdge) null else r; st = St.RESULT
                 if (r == null) { title.text = "Not enough sound heard"; sub.text = "Make sure the sound keeps playing, then sweep again." }
                 else {
                     title.text = when { r.ambiguity > 0.8 -> "Two places fit: sweep again, wider and with more tilt"
@@ -499,6 +516,10 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                     title.text = "${srcs.size} sound sources found"
                     sub.text = srcs.mapIndexed { i, x -> "${i + 1} · ${"%.1f".format(SweepMath.norm(SweepMath.sub(x.point, r.centre)))} m · ${bandName(x.band)} · ${(x.strength * 100).roundToInt()}%" }.joinToString("\n") +
                         "\nThe heat map shows where sound comes from as you look around."
+                }
+                if (r != null && srcs.isEmpty() && atEdge) {
+                    title.text = "No clear source found"
+                    sub.text = "Nothing in the room fitted the sweep. A very low hum (under 700 Hz) is hard: pick a higher band in the strip if the sound has one, move closer, or sweep wider with more tilt."
                 }
                 if (r != null) { heat.visibility = View.VISIBLE; startHeat() }
                 val bc = benchCase
@@ -554,6 +575,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         title.text = "Mic physics test ${micStep + 1}/3"
         sub.text = "Play Noise on the speaker. ${micPoses[micStep]} Then tap Measure and hold still for about ${(n * 1.7).roundToInt()} s while each mic source is measured."
         meters.text = ""
+        ill.set(listOf(Illustration.Scene.MIC_TOP, Illustration.Scene.MIC_BOTTOM, Illustration.Scene.MIC_SCREEN)[micStep], listOf("Speaker playing Noise, phone held still"))
         buttons("Measure" to { measureMicPose() }, "Cancel" to { choice?.let { audio.start(it) }; show(St.BENCH) })
     }
 
@@ -563,8 +585,9 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         thread {
             audio.stop()
             val cands = audio.stereoChoices.ifEmpty { listOfNotNull(choice) }
-            for (c in cands) {
+            for ((i, c) in cands.withIndex()) {
                 val key = "${c.sourceName}, ${c.deviceName}" + if (c.rate > 48000) ", 96 kHz" else ""
+                runOnUiThread { ill.progress = i.toFloat() / cands.size }
                 val rec = audio.record(c, 1.5) ?: continue
                 val (tau, coh) = SweepMath.tdoaMedian(rec.first, rec.second, c.rate.toDouble())
                 micTaus.getOrPut(key) { DoubleArray(3) { Double.NaN } }[step] = tau
@@ -579,6 +602,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     }
 
     private fun finishMic() {
+        ill.set(Illustration.Scene.NONE)
         val expected = posAny?.let { abs(it[1]) * 100 }
         micRows = micTaus.filter { e -> e.value.none { it.isNaN() } }.map { (k, t) ->
             Bench.MicRow(k, t[0], t[1], t[2], Bench.median(micCoh[k].orEmpty()), expected) }
@@ -608,6 +632,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         title.text = "Mic self-test"
         sub.text = "Turn the media volume up. Put the phone on a table, screen up, in a quiet room, and do not touch it. The phone plays clicks through its bottom speaker, then its top speaker, about ${(n * 6.5).roundToInt()} s in all."
         meters.text = ""
+        ill.set(Illustration.Scene.SELF, listOf("Flat on the table, volume up, do not touch it"))
         buttons("Run" to { runSelfTest() }, "Cancel" to { show(St.BENCH) })
     }
 
@@ -616,14 +641,21 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         thread {
             audio.stop()
             val rows = ArrayList<Bench.SelfRow>()
-            for (c in audio.stereoChoices.ifEmpty { listOfNotNull(choice) }) {
+            val all = audio.stereoChoices.ifEmpty { listOfNotNull(choice) }
+            for ((i, c) in all.withIndex()) {
                 val key = "${c.sourceName}, ${c.deviceName}" + if (c.rate > 48000) ", 96 kHz" else ""
-                val a = audio.selfTest(c, left = true); val b = audio.selfTest(c, left = false)
+                runOnUiThread { ill.progress = (2f * i) / (2 * all.size) }
+                val a = audio.selfTest(c, left = true)
+                runOnUiThread { ill.progress = (2f * i + 1) / (2 * all.size) }
+                val b = audio.selfTest(c, left = false)
                 val row = Bench.SelfRow(key, a, b); rows.add(row)
                 runOnUiThread { report.append(row.line() + "\n") }
             }
             runOnUiThread {
-                selfRows = rows; choice?.let { audio.start(it) }
+                selfRows = rows; choice?.let { audio.start(it) }; ill.set(Illustration.Scene.NONE)
+                // the chosen source's lags give the effective spacing (sound goes around the body)
+                val mine = choice?.let { c -> rows.firstOrNull { it.strong && it.name.startsWith("${c.sourceName}, ${c.deviceName}") } }
+                if (mine != null) { selfSpacing = (abs(mine.aCm) + abs(mine.bCm)) / 200; if (!calibrated) useGeometry() }
                 val ok = rows.filter { it.physical }
                 title.text = if (ok.any { it.strong }) "Timing is physical ✓" else if (ok.isNotEmpty()) "Timing looks physical (one speaker only)" else "No source gives physical timing ✗"
                 sub.text = when {
@@ -647,6 +679,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         title.text = "${c.title}: mark the ${c.target}" + if (c.sources > 1) " (${benchTruths.size + 1} of ${c.sources})" else ""
         sub.text = "${c.howTo} Hold the phone so its camera touches the ${c.target}, then tap Mark. Moving the phone slowly first helps tracking."
         meters.text = ""
+        ill.set(Illustration.Scene.MARK, emptyList(), c.target)
         buttons("Mark: camera at the ${c.target}" to { mark() }, "Cancel" to { show(St.BENCH) })
     }
 
@@ -662,7 +695,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private fun stepBackUi() {
         val c = benchCase ?: return
         show(St.MARK)
-        guideView.visibility = if (c.id == "knock") View.GONE else View.VISIBLE
+        if (c.id == "knock") ill.set(Illustration.Scene.KNOCK) else ill.set(Illustration.Scene.STEPBACK, emptyList(), c.target, c.distance)
         if (c.id == "knock") {
             title.text = "${c.title}: hold the phone 40 to 70 cm from the spot"
             sub.text = "Hold the phone in one hand, camera towards the spot. Tap Start sweep, then knock on the spot twice a second with the other hand while slowly moving the phone left and right, up and down, for about 10 s. Then Locate."
@@ -922,30 +955,3 @@ class HeatView(c: Context) : View(c) {
     }
 }
 
-/** Before a sweep: a phone tracing a figure of eight while rolling and tipping, drawn in 2D. */
-class SweepGuideView(c: Context) : View(c) {
-    private val path = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 6f; color = Color.argb(200, 255, 138, 76) }
-    private val phone = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 5f; color = Color.WHITE }
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(150, 0, 0, 0) }
-    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 34f; textAlign = Paint.Align.CENTER }
-    private val t0 = android.os.SystemClock.uptimeMillis()
-    private val still = try { android.provider.Settings.Global.getFloat(c.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f } catch (e: Exception) { false }
-    override fun onDraw(cv: Canvas) {
-        val w = width.toFloat(); val h = height.toFloat()
-        cv.drawRoundRect(0f, 0f, w, h, 24f, 24f, fill)
-        val cx = w / 2; val cy = h * 0.45f; val ax = w * 0.38f; val ay = h * 0.22f
-        val p = android.graphics.Path()
-        for (i in 0..120) { val u = 2 * Math.PI * i / 120; val x = cx + ax * Math.sin(u).toFloat(); val y = cy - ay * Math.sin(2 * u).toFloat(); if (i == 0) p.moveTo(x, y) else p.lineTo(x, y) }
-        cv.drawPath(p, path)
-        val t = if (still) 1.3 else (android.os.SystemClock.uptimeMillis() - t0) / 1000.0
-        val u = 2 * Math.PI * ((t / 8.0) % 1.0)
-        val x = cx + ax * Math.sin(u).toFloat(); val y = cy - ay * Math.sin(2 * u).toFloat()
-        val roll = 60 * Math.sin(u / 2) * Math.sin(u / 2); val pitch = Math.toRadians(25 * Math.sin(3 * u))
-        cv.save(); cv.translate(x, y); cv.rotate(roll.toFloat())
-        val ph = 34f * Math.cos(pitch).toFloat()                         // tipping shortens the phone as seen from the front
-        cv.drawRoundRect(-17f, -ph, 17f, ph, 8f, 8f, phone); cv.restore()
-        cv.drawText("Move like this: about 1 m wide,", cx, h - 52f, txt)
-        cv.drawText("rolling and tipping the phone", cx, h - 16f, txt)
-        if (!still && visibility == VISIBLE) postInvalidateOnAnimation()
-    }
-}

@@ -253,6 +253,9 @@ object SweepMath {
 
     /** Frequency bands for the sound map: low hum, mid, whine, hiss. */
     val BANDS = listOf(200.0 to 700.0, 700.0 to 2000.0, 2000.0 to 5000.0, 5000.0 to 12000.0)
+    /** Low bands give broad cones (wavelengths of 0.5-1.7 m against a ~15 cm spacing) and pick up room
+     *  modes, so they count less when several bands are used. */
+    val BAND_WEIGHT = listOf(0.35, 0.7, 1.0, 1.0)
     val BAND_NAMES = listOf("low hum, 0.2-0.7 kHz", "mid, 0.7-2 kHz", "whine, 2-5 kHz", "hiss, 5-12 kHz")
 
     /** Candidates in each band separately, so sounds in different bands each get their own cones.
@@ -263,10 +266,11 @@ object SweepMath {
         for ((i, b) in bands.withIndex()) {
             val hi = min(b.second, fs / 2 - 1); if (hi <= b.first + 50) continue
             val c = windowCandidates(x0, x1, fs, spacing, offset, k = k, lo = b.first, hi = hi)
-            val q = lastQuality; bestQ = max(bestQ, q)
+            val bw = if (bandIds[i] in BAND_WEIGHT.indices) BAND_WEIGHT[bandIds[i]] else 1.0
+            val q = lastQuality; bestQ = max(bestQ, q * bw)
             if (q < 0.05) continue
             val top = c.maxOfOrNull { it.w } ?: continue
-            for (cd in c) out.add(Cand(cd.cos, q * cd.w / top, bandIds[i]))
+            for (cd in c) out.add(Cand(cd.cos, bw * q * cd.w / top, bandIds[i]))
         }
         return Pair(out, bestQ)
     }
@@ -282,6 +286,10 @@ object SweepMath {
         fun at(x: DoubleArray, s: Double = sigma) = score(P, all, x, s) / total
         fun inBand(x: DoubleArray, band: Int, s: Double = sigma) = score(P, all, x, s, band) / total
     }
+
+    /** A source must explain at least this share of the windows: random cones reach about 0.14 (simulated),
+     *  real sources 0.4-0.95. */
+    const val MIN_FIT = 0.25
 
     data class Source(val point: DoubleArray, val fit: Double, val strength: Double, val band: Int, val bandShare: Double)
 
@@ -308,7 +316,8 @@ object SweepMath {
         }
         found.sortByDescending { it.first }
         val best = found.firstOrNull()?.first ?: return emptyList()
-        return found.filter { it.first >= 0.4 * best && it.first > 0.08 }.take(maxN).map { (f, x) ->
+        // a point at the edge of the search is not a source: nothing fitted inside
+        return found.filter { it.first >= 0.4 * best && it.first > MIN_FIT && norm(sub(it.second, M.centre)) < 0.9 * rMax }.take(maxN).map { (f, x) ->
             val shares = BANDS.indices.map { M.inBand(x, it) }
             val b = shares.indices.maxByOrNull { shares[it] } ?: -1
             Source(x, f, f / best, if (shares.isEmpty() || shares[b] <= 0) -1 else b, if (b >= 0) shares[b] / max(1e-9, shares.sum()) else 0.0)

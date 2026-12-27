@@ -121,7 +121,7 @@ class SweepMathTest {
         val hum = doubleArrayOf(-1.0, 0.5, -1.2)
         val meas = sweep(listOf(Src(target, 2500.0, 4500.0, 1.0), Src(hum, 250.0, 650.0, 1.0)), N = 160, bands = true)
         val srcs = V.findSources(meas, 0.15)
-        for ((i, x) in srcs.withIndex()) println("map source ${i + 1}: ${x.point.joinToString { "%.2f".format(it) }}, ${V.BAND_NAMES.getOrElse(x.band) { "?" }}, strength ${"%.2f".format(x.strength)}")
+        for ((i, x) in srcs.withIndex()) println("map source ${i + 1}: ${x.point.joinToString { "%.2f".format(it) }}, ${V.BAND_NAMES.getOrElse(x.band) { "?" }}, strength ${"%.2f".format(x.strength)}, fit ${"%.2f".format(x.fit)}")
         val w = srcs.firstOrNull { V.norm(V.sub(it.point, target)) < 0.15 }
         val h = srcs.firstOrNull { V.norm(V.sub(it.point, hum)) < 0.35 }
         assertTrue("whine found", w != null && w.band == 2)
@@ -130,6 +130,17 @@ class SweepMathTest {
         val M = SweepMath.Model(meas, 0.15); val t0 = System.nanoTime(); var acc = 0.0
         for (k in 0 until 18 * 36 * 9) acc += M.at(doubleArrayOf(k * 1e-4, 1.0, -1.0))
         println("heat map: ${(System.nanoTime() - t0) / 1_000_000} ms on this machine for ${meas.size} windows")
+    }
+
+    @Test fun noSourceAtTheEdgeOfTheSearch() {
+        // cones that fit nothing (random cosines): nothing may be reported at the 8 m search limit
+        seed = 99L
+        val P = path(120, doubleArrayOf(0.0, 0.15, 0.0))
+        val meas = (0 until 120).map { SweepMath.Meas(P.mid[it], P.axis[it], listOf(SweepMath.Cand(2 * rnd() - 1, 1.0, 0)), 1.0) }
+        val srcs = V.findSources(meas, 0.15)
+        val c = srcs.firstOrNull()?.let { V.norm(V.sub(it.point, P.mid.reduce { a, b -> V.add(a, b) }.let { s -> V.scl(s, 1.0 / P.mid.size) })) }
+        println("random cones: ${srcs.size} sources, fits ${srcs.map { "%.2f".format(it.fit) }}, nearest at ${c?.let { "%.2f".format(it) } ?: "-"} m")
+        assertTrue("random cones must give no source", srcs.isEmpty())
     }
 
     @Test fun pickTheSoundIgnoresALouderNoiseElsewhere() {
