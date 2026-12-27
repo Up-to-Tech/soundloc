@@ -28,6 +28,19 @@ class GuideTest {
         }
     }
 
+    @Test fun livePanelPositionAndTilt() {
+        val F = GuideGeometry.frame(doubleArrayOf(0.0, 1.3, 0.0), doubleArrayOf(0.0, 0.0, 1.0))   // facing -z, right = +x
+        val upright = GuideGeometry.planar(F, doubleArrayOf(0.3, 1.4, 0.0), doubleArrayOf(0.0, 1.0, 0.0))
+        assertEquals(0.3, upright[0], 1e-9); assertEquals(0.1, upright[1], 1e-9)
+        assertEquals(0.0, upright[2], 1e-9); assertEquals(0.0, upright[3], 1e-9)
+        val a = Math.toRadians(30.0)
+        val leaning = GuideGeometry.planar(F, F.c, doubleArrayOf(Math.sin(a), Math.cos(a), 0.0))
+        assertEquals(30.0, leaning[2], 1e-6)
+        val b = Math.toRadians(20.0)
+        val tipped = GuideGeometry.planar(F, F.c, doubleArrayOf(0.0, Math.cos(b), -Math.sin(b)))   // top tips towards the scene (-z)
+        assertEquals(20.0, tipped[3], 1e-6)
+    }
+
     @Test fun ringHasTheStandingDistance() {
         val r = GuideGeometry.ring(doubleArrayOf(1.0, 0.8, -2.0), 1.5)
         for (i in 0 until r.size / 3) {

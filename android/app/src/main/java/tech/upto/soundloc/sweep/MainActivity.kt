@@ -82,6 +82,10 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     @Volatile private var guideFrame: GuideGeometry.Frame? = null
     @Volatile private var guideT0 = 0L
     private lateinit var ill: Illustration
+    private lateinit var live: LiveSweepView
+    @Volatile private var jumps = 0
+    private var lastCam: DoubleArray? = null
+    private var lastCamT = 0L
     private fun illCompact(on: Boolean) {
         ill.layoutParams = if (on) FrameLayout.LayoutParams(dp(220f).toInt(), dp(154f).toInt(), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(210f).toInt(), dp(8f).toInt(), 0) }
                            else FrameLayout.LayoutParams(dp(330f).toInt(), dp(231f).toInt(), Gravity.CENTER)
@@ -129,6 +133,8 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         root.addView(gl, FrameLayout.LayoutParams(-1, -1))
         ill = Illustration(this).apply { visibility = View.GONE }
         root.addView(ill, FrameLayout.LayoutParams(dp(330f).toInt(), dp(231f).toInt(), Gravity.CENTER))
+        live = LiveSweepView(this).apply { visibility = View.GONE }
+        root.addView(live, FrameLayout.LayoutParams(dp(330f).toInt(), dp(187f).toInt(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { setMargins(0, 0, 0, dp(250f).toInt()) })
         heat = HeatView(this).apply { visibility = View.GONE }
         root.addView(heat, FrameLayout.LayoutParams(-1, -1))
         repeat(4) { val o = MarkerView(this, Color.rgb(255, 214, 102)).apply { visibility = View.GONE }; others.add(o); root.addView(o, FrameLayout.LayoutParams(dp(200f).toInt(), dp(90f).toInt())) }
@@ -198,6 +204,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private fun show(s: St) {
         st = s; following = false
         illCompact(false)
+        live.visibility = if (s == St.SWEEP) View.VISIBLE else View.GONE
         when (s) {
             St.READY -> ill.set(Illustration.Scene.SWEEP, listOf("Move like this: about 1 m wide,", "rolling and tipping the phone"))
             St.SWEEP -> if (benchCase?.id == "knock") { illCompact(true); ill.set(Illustration.Scene.KNOCK) } else ill.set(Illustration.Scene.NONE)
@@ -375,17 +382,18 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     @Volatile private var calUntil = 0L
     @Volatile private var calBest = Double.NaN
     @Volatile private var calBestE = 0.0
-    private val calNames = listOf("above the top", "above the top again", "below the bottom", "below the bottom again")
+    private val calNames = listOf("above the top", "above the top", "below the bottom", "below the bottom")
+    private fun calAgain(k: Int) = if (k % 2 == 1) " (second time)" else ""
     private fun calStep() {
         val k = calTaus.size
         title.text = "Optional: measure the mics (${k}/4)"
-        sub.text = "Hold the phone upright. Tap the button, then snap your fingers about 10 cm ${calNames[k]} of the phone, in line with it. Or skip: the app then decides the mic order from your sweep."
-        ill.set(if (k < 2) Illustration.Scene.SNAP_TOP else Illustration.Scene.SNAP_BOTTOM, listOf("Snap ${calNames[k]}"))
+        sub.text = "Hold the phone upright. Tap the button, then snap your fingers about 10 cm ${calNames[k]} of the phone${calAgain(k)}, in line with it. Or skip: the app then decides the mic order from your sweep."
+        ill.set(if (k < 2) Illustration.Scene.SNAP_TOP else Illustration.Scene.SNAP_BOTTOM, listOf("Snap ${k + 1} of 4"))
         buttons("Tap, then snap ${calNames[k]}" to { startCalWindow() }, "Skip" to { calibrated = false; useGeometry(); show(St.READY) })
     }
     private fun startCalWindow() {
         calBest = Double.NaN; calBestE = 0.0; calUntil = SystemClock.elapsedRealtime() + 3000
-        title.text = "Snap now, ${calNames[calTaus.size]}"; buttons()
+        title.text = "Snap now, ${calNames[calTaus.size]}${calAgain(calTaus.size)}"; buttons()
         val start = SystemClock.uptimeMillis()
         val tick = object : Runnable { override fun run() { val p = (SystemClock.uptimeMillis() - start) / 3000f; if (p < 1f && st == St.CAL) { ill.progress = p; gl.postDelayed(this, 80) } } }
         gl.post(tick)
@@ -452,7 +460,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     // ------------------------------------------------------------------ sweep
     private fun newSweep() {
         synchronized(meas) { meas.clear() }; synchronized(poses) { poses.clear() }; result = null; clicks = 0; orderSign = 1.0
-        guideFrame = null; guideT0 = SystemClock.uptimeMillis()
+        guideFrame = null; guideT0 = SystemClock.uptimeMillis(); live.reset(); jumps = 0; lastCam = null
         audio.rawReset(); audio.rawOn = true
         show(St.SWEEP)
     }
@@ -472,6 +480,9 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         fun bar(v: Double, goal: Double) = if (v >= goal) "✓" else "${(v / goal * 100).roundToInt()}%"
         meters.text = "Width ${"%.1f".format(w)} m ${bar(w, 0.8)}   Tilt ${t.roundToInt()}° ${bar(t, 40.0)}   Listened ${secs.roundToInt()} s ${bar(secs, 8.0)}\n" +
             "Sound level ${level.roundToInt()} dB" + (if (clicks > 0) "   ·   $clicks clicks heard" else "") + if (!tracking) "   ·   tracking lost: move slowly, aim at something textured" else ""
+        val unstable = jumps > 3 || w > 1.8
+        live.warning = if (unstable) "Tracking unstable: aim at a still scene nearby, not through a window" else null
+        if (unstable) meters.text = meters.text.toString() + "\nTracking unstable (${jumps} jumps): results will be wrong. Aim the camera at a nearby, still, textured scene; not through a window or in a moving car."
         val ready = w >= 0.5 && t >= 25 && n >= 60
         if (n > 20 && !ready) {
             if (w < 0.5) { title.text = "Wider"; sub.text = "Move the phone further left and right, and up and down." }
@@ -539,7 +550,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
 
     /** Follow mode: keep listening while you walk in; every second, refine the marker from the last ~6 s. */
     private fun startFollow() {
-        following = true; audio.sweeping = true; audio.events = true
+        following = true; audio.sweeping = true; audio.events = true; live.visibility = View.VISIBLE
         title.text = "Following: walk towards the marker"; sub.text = "Keep the sound playing and keep moving the phone a little, left and right. The marker tightens as you get closer."
         buttons("Stop following" to { following = false; audio.sweeping = false; audio.events = false; title.text = "Stopped following"; buttons("Follow" to { startFollow() }, "New sweep" to { newSweep() }) }, "New sweep" to { newSweep() })
         val tick = object : Runnable { override fun run() {
@@ -816,7 +827,10 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                     vpSnap = vp; camSnap = doubleArrayOf(cp.tx().toDouble(), cp.ty().toDouble(), cp.tz().toDouble())
                 }
                 result?.let { r -> project(cam, r, pose.pos) }
-                drawGuide(doubleArrayOf(cp.tx().toDouble(), cp.ty().toDouble(), cp.tz().toDouble()), cp.zAxis)
+                val camPos = doubleArrayOf(cp.tx().toDouble(), cp.ty().toDouble(), cp.tz().toDouble())
+                lastCam?.let { lc -> val dt = (now - lastCamT) / 1e9; if (dt in 0.001..0.5 && SweepMath.norm(SweepMath.sub(camPos, lc)) / dt > 3.0 && st == St.SWEEP) jumps++ }
+                lastCam = camPos; lastCamT = now
+                drawGuide(camPos, cp.zAxis, pose.axis)
             }
             val nowMs = SystemClock.uptimeMillis()
             if (nowMs - lastUi > 150) { lastUi = nowMs; runOnUiThread { if (st == St.SWEEP) sweepUi() } }
@@ -824,21 +838,18 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     }
 
     /** The 3D guide over the camera image (GL thread). */
-    private fun drawGuide(cam: DoubleArray, camZ: FloatArray) {
+    private fun drawGuide(cam: DoubleArray, camZ: FloatArray, axis: DoubleArray) {
         val vp = vpSnap ?: return
         if (st == St.SWEEP || following) {
+            // the sweep guide is the 2D panel (lines drawn around the camera itself are hard to follow)
             val F = guideFrame ?: GuideGeometry.frame(cam, doubleArrayOf(camZ[0].toDouble(), camZ[1].toDouble(), camZ[2].toDouble())).also { guideFrame = it }
-            lines.draw(vp, GuideGeometry.figureEight(F), GLES20.GL_LINE_STRIP, floatArrayOf(1f, 0.54f, 0.3f, 0.85f), 7f)
-            val (_, corners) = GuideGeometry.ghost(F, (SystemClock.uptimeMillis() - guideT0) / 1000.0)
-            lines.draw(vp, GuideGeometry.flat(corners), GLES20.GL_LINE_LOOP, floatArrayOf(1f, 1f, 1f, 0.95f), 5f)
-            val traced = synchronized(poses) { poses.takeLast(900).map { it.pos } }
-            if (traced.size > 2) lines.draw(vp, GuideGeometry.flat(traced), GLES20.GL_LINE_STRIP, floatArrayOf(0.35f, 0.71f, 1f, 0.95f), 6f)
+            live.add(GuideGeometry.planar(F, cam, axis))
         }
         val bc = benchCase
         if (bc != null && (st == St.MARK || st == St.SWEEP || st == St.RESULT)) {
             for (t in benchTruths) {
-                lines.draw(vp, GuideGeometry.cross(t), GLES20.GL_LINES, floatArrayOf(0.37f, 0.83f, 0.6f, 1f), 8f)
-                if (bc.distance >= 0.9) lines.draw(vp, GuideGeometry.ring(t, bc.distance), GLES20.GL_LINES, floatArrayOf(0.37f, 0.83f, 0.6f, 0.8f), 5f)
+                lines.draw(vp, GuideGeometry.cross(t, 0.2), GLES20.GL_LINES, floatArrayOf(0.37f, 0.83f, 0.6f, 1f), 14f)
+                if (bc.distance >= 0.9) lines.draw(vp, GuideGeometry.ring(t, bc.distance), GLES20.GL_LINES, floatArrayOf(0.37f, 0.83f, 0.6f, 0.9f), 12f)
             }
         }
     }

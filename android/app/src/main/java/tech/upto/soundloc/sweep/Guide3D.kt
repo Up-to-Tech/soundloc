@@ -65,6 +65,16 @@ object GuideGeometry {
         return floatArrayOf(x - h, y, z, x + h, y, z, x, y - h, z, x, y + h, z, x, y, z - h, x, y, z + h)
     }
 
+    /** Where the phone is in the sweep frame (x right, y up, metres from the start) and its tilt:
+     *  roll = how far the long axis leans right of vertical, pitch = how far its top tips forward (degrees). */
+    fun planar(F: Frame, p: DoubleArray, axis: DoubleArray): DoubleArray {
+        val d = SweepMath.sub(p, F.c)
+        fun dot(a: DoubleArray, b: DoubleArray) = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+        val roll = Math.toDegrees(Math.atan2(dot(axis, F.right), dot(axis, F.up)))
+        val pitch = Math.toDegrees(Math.asin(dot(axis, F.fwd).coerceIn(-1.0, 1.0)))
+        return doubleArrayOf(dot(d, F.right), dot(d, F.up), roll, pitch)
+    }
+
     fun flat(pts: List<DoubleArray>) = FloatArray(3 * pts.size) { pts[it / 3][it % 3].toFloat() }
 }
 

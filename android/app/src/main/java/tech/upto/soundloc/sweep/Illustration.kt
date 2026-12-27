@@ -120,9 +120,15 @@ class Illustration(c: Context) : View(c) {
                 cv.drawText(when (scene) { Scene.MIC_TOP -> "TOP of the phone towards it"; Scene.MIC_BOTTOM -> "BOTTOM of the phone towards it"; else -> "phone upright" }, 160f, 72f, txt)
             }
             Scene.SNAP_TOP, Scene.SNAP_BOTTOM -> {
-                phone(cv, 300f, 190f, 0f, 1.25f)
-                if (scene == Scene.SNAP_TOP) { star(cv, 300f, 75f, "snap here, 10 cm above"); arrow(cv, 300f, 95f, 300f, 108f, orange) }
-                else { star(cv, 300f, 315f, ""); txt.color = orange; cv.drawText("snap here, 10 cm below", 300f, 352f, txt); txt.color = Color.WHITE }
+                // phone on the left, the snap and its label on the right: nothing can overlap the caption below
+                if (scene == Scene.SNAP_TOP) {
+                    phone(cv, 240f, 210f, 0f, 1.1f); star(cv, 240f, 105f, "")
+                    txt.color = orange; txt.textAlign = Paint.Align.LEFT; cv.drawText("snap here,", 290f, 100f, txt); cv.drawText("10 cm above the top", 290f, 130f, txt)
+                } else {
+                    phone(cv, 240f, 150f, 0f, 1.1f); star(cv, 240f, 255f, "")
+                    txt.color = orange; txt.textAlign = Paint.Align.LEFT; cv.drawText("snap here,", 290f, 250f, txt); cv.drawText("10 cm below the bottom", 290f, 280f, txt)
+                }
+                txt.textAlign = Paint.Align.CENTER; txt.color = Color.WHITE
             }
             Scene.MARK -> {
                 stroke.color = Color.WHITE; stroke.strokeWidth = 5f

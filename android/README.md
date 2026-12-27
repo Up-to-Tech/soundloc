@@ -25,6 +25,20 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.10: 2D sweep panel, tracking warning
+
+- **The sweep guide is a small 2D panel**, like the calibration drawings, instead of lines drawn
+  on the camera: lines anchored where the phone starts surround the camera itself, came out thin
+  and at odd scales, and did not show where the phone was. The panel shows the figure of eight
+  (1 m x 0.5 m, in the plane facing you), the white ghost phone to copy, and the real phone in blue
+  with its trail and its actual roll and tip.
+- **Tracking warning**: a jump of the camera's tracked position faster than 3 m/s, or a sweep
+  wider than 1.8 m, shows "Tracking unstable" on the panel and in the meters. A test in a parked
+  car through the windscreen gave a 2.5 m wide trail for a ~1 m hand movement: ARCore needs a
+  still, textured scene nearby.
+- The snap drawing no longer overlaps its caption; the wording says "second time" instead of
+  "below the bottom again of the phone"; the green 3D markers are thicker.
+
 ### Version 0.9: a drawing for every step; fewer false sources
 
 - **Illustrations** for each calibration and capture step, animated (still when animations are
