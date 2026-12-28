@@ -25,6 +25,19 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.13.1: faster Locate, Cancel, reset
+
+- Locate used one core and could take most of a minute on the phone, with no way out. Now the 6 s
+  segments run one per core on a coarser grid (the place is refined afterwards), both searches run
+  side by side, and so do the two mic orders: on a desktop JVM 1.7 → 0.3 s for the over-time search
+  and 1.5 → 1.1 s for the order, with the same results. A step and a seconds counter show while it
+  works, **Cancel** and **New sweep** stop it, and an error now shows (and can be shared) instead of
+  leaving "Locating…" on screen.
+- **New sweep** on every result; **More…** holds Share, Save raw data, Sweep more and **Reset
+  everything** (also forgets earlier sweeps).
+- No source but a ridge (the sweep only fixes a line, one side of you or the other): "Direction
+  only, no exact spot", pointing at the red band on the mini-map; no blocks on the camera image.
+
 ### Version 0.13: memory over time and place; automatic calibration
 
 From a test where the live map spotted noises but Locate found nothing: the fire, voices and

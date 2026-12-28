@@ -285,7 +285,8 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 buttons("Share report" to { share(lines.joinToString("\n")) }, "Back" to { show(St.BENCH) }) }
             St.SWEEP -> { title.text = "Follow the orange figure of eight"; sub.text = "Move the phone like the white ghost phone: about a metre wide, rolling and tipping it. Your path shows in blue."
                 buttons("Locate" to null, "Cancel" to { show(St.READY) }) }
-            St.SOLVING -> { title.text = "Locating…"; sub.text = "Mapping every sound source: a few seconds."; buttons() }
+            St.SOLVING -> { title.text = "Locating…"; sub.text = "Mapping every sound source: a few seconds."
+                buttons("Cancel" to { locateGen++; audio.rawOn = false; show(St.READY) }, "New sweep" to { locateGen++; newSweep() }) }
             St.RESULT -> {}
         }
     }
@@ -594,11 +595,25 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         buttons("Locate" to (if (ready) ({ locate() }) else null), "Cancel" to { show(St.READY) })
     }
 
+    @Volatile private var locateGen = 0
     private fun locate() {
         show(St.SOLVING); audio.rawOn = false
+        val gen = ++locateGen
+        val t0 = SystemClock.uptimeMillis()
+        fun step(text: String) = runOnUiThread { if (gen == locateGen) sub.text = "$text (${(SystemClock.uptimeMillis() - t0) / 1000} s)" }
+        val ticker = object : Runnable { override fun run() { if (gen == locateGen && st == St.SOLVING) { meters.text = "Working… ${(SystemClock.uptimeMillis() - t0) / 1000} s"; gl.postDelayed(this, 500) } } }
+        gl.post(ticker)
         val m = synchronized(meas) { ArrayList(meas) }
         val thin = if (m.size <= 300) m else List(300) { m[it * m.size / 300] }
-        thread {
+        thread { try { locateWork(gen, thin, ::step) } catch (e: Throwable) {
+            runOnUiThread { if (gen != locateGen) return@runOnUiThread
+                st = St.RESULT; title.text = "Locating failed"; sub.text = "${e.javaClass.simpleName}: ${e.message ?: ""}. Please share this screen."
+                buttons("New sweep" to { newSweep() }, "Share" to { share("SoundLoc Sweep locate error: $e\n" + e.stackTrace.take(8).joinToString("\n")) }) } } }
+    }
+
+    private fun locateWork(gen: Int, thin: List<SweepMath.Meas>, step: (String) -> Unit) {
+        run {
+            step("1 of 3 · overall direction and mic order")
             val r = if (calibrated) SweepMath.solve(thin, spacing, centreOffset = 0.0) else SweepMath.solveEitherOrder(thin, spacing, 0.0)
             if (r != null && r.flipped) {
                 // keep the order the sweep chose for Follow and Sweep more: swap what is stored and what comes next
@@ -607,9 +622,15 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             }
             val used = if (r != null && r.flipped) SweepMath.swapped(thin) else thin
             val atEdge = r != null && r.distance > 7.0
+            if (gen != locateGen) return
+            step("2 of 3 · every source, over the whole sweep and over time")
+            // sounds that come and go: sources found in parts of the sweep, kept where they are not already found (both searches side by side)
+            var timed: List<SweepMath.TimedSource> = emptyList()
+            val tt = Thread { timed = if (r != null) SweepMath.findSourcesOverTime(used, spacing, cancelled = { gen != locateGen }) else emptyList() }.also { it.start() }
             val whole = if (r != null) SweepMath.findSources(used, spacing) else emptyList()
-            // sounds that come and go: sources found in parts of the sweep, kept where they are not already found
-            val timed = if (r != null) SweepMath.findSourcesOverTime(used, spacing) else emptyList()
+            tt.join()
+            if (gen != locateGen) return
+            step("3 of 3 · when each source was heard")
             val ctr = r?.centre ?: doubleArrayOf(0.0, 0.0, 0.0)
             fun samePlace(a: DoubleArray, b: DoubleArray): Boolean { val u = SweepMath.unit(SweepMath.sub(a, ctr)); val v = SweepMath.unit(SweepMath.sub(b, ctr))
                 return SweepMath.norm(SweepMath.sub(a, b)) < 0.5 || u[0] * v[0] + u[1] * v[1] + u[2] * v[2] > cos(Math.toRadians(12.0)) }
@@ -624,6 +645,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             val edge = if (tops.isEmpty()) 0.0 else tops.count { abs(it) > 0.9 }.toDouble() / tops.size
             val mid = if (tops.isEmpty()) 0.0 else tops.count { abs(it) < 0.1 }.toDouble() / tops.size
             runOnUiThread {
+                if (gen != locateGen) return@runOnUiThread
                 sources = srcs; model = mdl; activity = acts
                 result = if (r != null && srcs.isNotEmpty()) r.copy(point = srcs[0].point) else if (atEdge) null else r; st = St.RESULT
                 val atEdge = atEdge && srcs.isEmpty()
@@ -643,8 +665,8 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 }
                 if (r != null && srcs.size == 1) sub.text = sub.text.toString() + "\nHeard: " + timeline(acts.getOrNull(0))
                 if (r != null && srcs.isEmpty() && atEdge) {
-                    title.text = "No clear source found"
-                    sub.text = "Nothing in the room fitted the sweep. A very low hum (under 700 Hz) is hard: pick a higher band in the strip if the sound has one, move closer, or sweep wider with more tilt."
+                    title.text = "Direction only, no exact spot"
+                    sub.text = "The sweep narrows the sound down to a line, not a spot: the red band on the mini-map (one side of you or the other). Walk a few steps along it and sweep again, wider and with more tilt; or pick a higher band in the strip if the sound has one (a hum under 700 Hz is hard)."
                 }
                 // intermittent sounds (crackling fire, voices, snoring) leave most windows empty: judge on the clear ones and the clicks
                 val weak = goodWin < 12 && clicks < 6 && timed.isEmpty()
@@ -657,7 +679,9 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                     sub.text = "Only $goodWin clear moments and $clicks clicks (12 moments or 6 clicks needed). Sweep longer while the sound happens, come closer, tap its band in the strip, or try another mic source (Mic report → Next mic source)."
                     sources = emptyList(); result = null
                 }
-                if (r != null && !movedFar && !weak) { heat.visibility = View.VISIBLE; startHeat(); if (benchCase == null) remember(srcs, mdl, r.centre) }
+                // the camera overlay only when there is a source to point at; the line alone is clearer on the map
+                if (r != null && !movedFar && !weak && srcs.isEmpty()) { if (benchCase == null) remember(srcs, mdl, r.centre) }
+                if (r != null && !movedFar && !weak && srcs.isNotEmpty()) { heat.visibility = View.VISIBLE; startHeat(); if (benchCase == null) remember(srcs, mdl, r.centre) }
                 val bc = benchCase
                 if (bc != null) { benchResult(bc, r, srcs); return@runOnUiThread }
                 meters.text = ""
@@ -669,9 +693,9 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                     "mics: ${choice?.sourceName}, ${choice?.deviceName}; spacing ${"%.1f".format(spacing * 100)} cm, offset ${"%.1f".format(offset * 1e6)} µs",
                     "geometry: $geometry" + (r?.let { if (calibrated) "" else "; mic order from the sweep: ${if (it.flipped) "swapped" else "as listed"}, margin ${"%.2f".format(it.orderMargin)}" } ?: ""), "camera clock: ${if (frameClockIsBoot == true) "frame timestamps" else "update time"}", diag) + sourceLines + audio.activeReport).joinToString("\n") }
                 val more = { st = St.SWEEP; audio.sweeping = true; audio.events = true; result = null; marker.visibility = View.GONE; spectrum.visibility = View.VISIBLE; title.text = "Keep sweeping"; sub.text = "New windows are added to the earlier ones." }
-                val save = "Save raw data" to { exportRun(null, r, srcs) }
-                if (r == null || result == null) buttons("New sweep" to { newSweep() }, "Map" to { toggleMap(r) }, "Share" to { share(summary()) }, save)
-                else buttons("Follow" to { startFollow() }, "Map" to { toggleMap(r) }, "Share" to { share(summary()) }, save)
+                val moreMenu = { moreMenu(summary, { exportRun(null, r, srcs) }, more) }
+                if (r == null || result == null) buttons("New sweep" to { newSweep() }, "Map" to { toggleMap(r) }, "Sweep more" to more, "More…" to moreMenu)
+                else buttons("Follow" to { startFollow() }, "Map" to { toggleMap(r) }, "New sweep" to { newSweep() }, "More…" to moreMenu)
             }
         }
     }
@@ -986,6 +1010,14 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             } finally { miniBusy = false }
         }
     } }
+
+    /** Share, raw data, sweep more and the full reset. */
+    private fun moreMenu(summary: () -> String, save: () -> Unit, more: () -> Unit) {
+        val items = arrayOf("Share the result", "Save raw data", "Sweep more (add to this sweep)", "Reset everything (forget earlier sweeps too)")
+        android.app.AlertDialog.Builder(this).setItems(items) { _, w ->
+            when (w) { 0 -> share(summary()); 1 -> save(); 2 -> more(); 3 -> { forget(); newSweep() } }
+        }.show()
+    }
 
     /** One mark per 3 s: filled when the source was heard. */
     private fun timeline(a: List<Boolean>?): String = if (a.isNullOrEmpty()) "" else a.joinToString("") { if (it) "▮" else "▯" }

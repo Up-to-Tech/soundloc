@@ -168,8 +168,15 @@ class SweepMathTest {
 
     @Test fun soundsThatComeAndGoAreFoundOverTime() {
         val (meas, A, B) = intermittent()
+        var t = System.nanoTime()
         val whole = V.findSources(meas, 0.15)
+        println("timing: whole sweep %.1f s".format((System.nanoTime() - t) / 1e9)); t = System.nanoTime()
         val timed = V.findSourcesOverTime(meas, 0.15)
+        println("timing: over time %.1f s".format((System.nanoTime() - t) / 1e9)); t = System.nanoTime()
+        timed.forEach { V.activity(meas, it.src.point, 0.15) }
+        println("timing: activity %.1f s".format((System.nanoTime() - t) / 1e9)); t = System.nanoTime()
+        V.solveEitherOrder(meas, 0.15, 0.0)
+        println("timing: solveEitherOrder %.1f s".format((System.nanoTime() - t) / 1e9))
         fun near(p: DoubleArray) = timed.minOfOrNull { V.norm(V.sub(it.src.point, p)) } ?: 99.0
         println("come and go: whole sweep ${whole.size} sources " + whole.joinToString { "%.2f m from A, %.2f m from B, fit %.2f".format(V.norm(V.sub(it.point, A)), V.norm(V.sub(it.point, B)), it.fit) })
         for (x in timed) println("come and go: timed %.2f m from A, %.2f m from B, fit %.2f, heard %.0f%% %s".format(V.norm(V.sub(x.src.point, A)), V.norm(V.sub(x.src.point, B)), x.src.fit, x.activeShare * 100,

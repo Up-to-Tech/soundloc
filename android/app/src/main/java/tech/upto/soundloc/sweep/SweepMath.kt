@@ -234,8 +234,12 @@ object SweepMath {
     /** Solve with both mic orders and keep the one that fits the sweep better (no calibration needed).
      *  orderMargin: how much better, 0..1; under ~0.1 the order is unclear. */
     fun solveEitherOrder(meas: List<Meas>, spacing: Double, centreOffset: Double = 0.0): Result? {
+        // the two orders are independent: solve them side by side
+        var bs: Result? = null
+        val other = Thread { bs = solve(swapped(meas), spacing, centreOffset = centreOffset) }.also { it.start() }
         val a = solve(meas, spacing, centreOffset = centreOffset)
-        val b = solve(swapped(meas), spacing, centreOffset = centreOffset)
+        other.join()
+        val b = bs
         if (a == null || b == null) return a ?: b?.copy(flipped = true)
         val hi = max(a.score, b.score); val margin = if (hi > 0) abs(a.score - b.score) / hi else 0.0
         return if (b.score > a.score) b.copy(flipped = true, orderMargin = margin) else a.copy(orderMargin = margin)
@@ -314,10 +318,10 @@ object SweepMath {
     data class Source(val point: DoubleArray, val fit: Double, val strength: Double, val band: Int, val bandShare: Double)
 
     /** All the distinct sound sources the sweep supports, strongest first (up to [maxN]). */
-    fun findSources(meas: List<Meas>, spacing: Double, maxN: Int = 5, rMax: Double = 8.0, minFit: Double = MIN_FIT): List<Source> {
+    fun findSources(meas: List<Meas>, spacing: Double, maxN: Int = 5, rMax: Double = 8.0, minFit: Double = MIN_FIT, dirs: Int = 900, nR: Int = 24): List<Source> {
         val M = Model(meas, spacing)
         if (M.rows < 6) return emptyList()
-        val U = sphere(900); val nR = 24
+        val U = sphere(dirs)
         val pts = ArrayList<DoubleArray>(U.size * nR)
         for (i in 0 until nR) { val r = 0.15 * (rMax / 0.15).pow(i / (nR - 1.0)); for (u in U) pts.add(add(M.centre, scl(u, r))) }
         // Seeds from each band on its own, then from all bands: a broad low hum must not crowd out a sharp whine.
@@ -369,7 +373,7 @@ object SweepMath {
      * they are heard in at least two segments or very clearly in one.  Their fit is then measured over the
      * windows of the segments where they are heard.  [baseline]: sources already found over the whole sweep.
      */
-    fun findSourcesOverTime(meas: List<Meas>, spacing: Double, segS: Double = 6.0, rMax: Double = 8.0): List<TimedSource> {
+    fun findSourcesOverTime(meas: List<Meas>, spacing: Double, segS: Double = 6.0, rMax: Double = 8.0, cancelled: () -> Boolean = { false }): List<TimedSource> {
         if (meas.size < 40) return emptyList()
         val t0 = meas.minOf { it.t }; val t1 = meas.maxOf { it.t }
         val centre = meas.map { it.pos }.reduce { a, b -> add(a, b) }.let { scl(it, 1.0 / meas.size) }
@@ -386,13 +390,18 @@ object SweepMath {
         if (segs.size < 2) return emptyList()
         // the whole sweep's spread must be there in a segment too: a near-still segment cannot triangulate
         class Hit(val seg: Int, val src: Source)
-        val hits = ArrayList<Hit>()
-        for ((i, sg) in segs.withIndex()) {
+        // segments are independent: one per core (a coarser grid only spots them; the place is refined below)
+        val perSeg = arrayOfNulls<List<Source>>(segs.size)
+        java.util.stream.IntStream.range(0, segs.size).parallel().forEach { i ->
+            val sg = segs[i]
             val lo = DoubleArray(3) { 1e9 }; val hi = DoubleArray(3) { -1e9 }
             for (x in sg.m) for (k in 0..2) { lo[k] = min(lo[k], x.pos[k]); hi[k] = max(hi[k], x.pos[k]) }
-            if (norm(sub(hi, lo)) < 0.3) continue
-            for (s in findSources(sg.m, spacing, maxN = 3, rMax = rMax, minFit = SEG_MIN_FIT)) hits.add(Hit(i, s))
+            perSeg[i] = if (cancelled() || norm(sub(hi, lo)) < 0.3) emptyList()
+                        else findSources(sg.m, spacing, maxN = 3, rMax = rMax, minFit = SEG_MIN_FIT, dirs = 400, nR = 16)
         }
+        if (cancelled()) return emptyList()
+        val hits = ArrayList<Hit>()
+        for (i in segs.indices) for (s in perSeg[i] ?: emptyList()) hits.add(Hit(i, s))
         // clusters by place, strongest hits first
         val clusters = ArrayList<MutableList<Hit>>()
         for (h in hits.sortedByDescending { it.src.fit }) {
