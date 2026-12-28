@@ -25,6 +25,30 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.14: live sound map; copied channels rejected; a room that looks like a room
+
+From the first raw-data zip (0.13.1, S26 Ultra): the source in use, "mic" with the back mic at
+96 kHz, gave a delay of exactly 0 samples in 226 of 226 windows with the two channels 99.5 %
+correlated: one mic copied to both channels. It had been chosen because 0.12 added the channels'
+coherence to the ranking, and a copy agrees perfectly. Every result from it was meaningless.
+
+- **Copied channels are not a mic pair**: `SweepMath.isCopy` (coherence over 0.6 with the delay
+  under half a sample; the zip's extract measures 0.84, a simulated diffuse room 0.11, a source to
+  one side 0.84 but 15 samples). The mic check no longer offers such sources, the coherence bonus is
+  gone, and a sweep with more than 80 % zero-delay windows is refused with **Switch mic source**.
+  Test on a 1 s extract of the real recording (`src/test/resources/s26_mic_back_copy_1s.wav`).
+- **Live sound map from the start**: listening runs whenever the camera tracks (ready, sweeping,
+  result). About every 1.5 s the last ~14 s of windows are scored on a 48 × 48 world grid of 20 cm
+  cells around you at four heights, contrast-scaled, and folded into a **moving average** (25 % per
+  update, so a sound shows within seconds and fades when it stops). Red rings mark its peaks, with
+  the distance. Big on the ready and result screens, small while sweeping. 0.17 s per update on a
+  desktop JVM.
+- **Map**: the floor is the lowest surfaces only, tables and seats are outlines, walls are drawn end
+  to end, the room's rectangle is estimated from floor and walls, and the map is turned so the walls
+  run along the screen edges. A wedge shows what the camera sees.
+- **Save raw data** writes to Downloads/SoundLoc (Android 10 and later), then offers to share.
+- The "heard" strip uses ● and ○ (the earlier box character did not exist in the phone's font).
+
 ### Version 0.13.1: faster Locate, Cancel, reset
 
 - Locate used one core and could take most of a minute on the phone, with no way out. Now the 6 s

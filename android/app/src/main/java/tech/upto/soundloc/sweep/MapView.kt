@@ -7,7 +7,9 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.view.View
+import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.sin
 
 /**
  * The scene seen from above, the direction you faced at the start pointing up: floor and walls
@@ -27,10 +29,15 @@ class MapView(c: Context) : View(c) {
         val floors: List<List<DoubleArray>> = emptyList(),    // polygons (u, v)
         val walls: List<List<DoubleArray>> = emptyList(),
         val note: String = "",
-        val memory: List<Mem> = emptyList())
+        val memory: List<Mem> = emptyList(),
+        val furniture: List<List<DoubleArray>> = emptyList(),   // tables, seats: outlines
+        val room: List<DoubleArray> = emptyList(),              // estimated room rectangle, 4 corners
+        val peaks: List<Pair<DoubleArray, String>> = emptyList()) // live: where sound probably comes from now
 
     /** Small corner version: no legend, smaller marks; tapping it opens the full map. */
     var compact = false
+    /** Legend under the map (full screen only). */
+    var legend = true
     @Volatile var data = Data()
         set(v) { field = v; postInvalidate() }
 
@@ -60,11 +67,19 @@ class MapView(c: Context) : View(c) {
                 cv.drawRect(X(u) - cell / 2, Y(v) - cell / 2, X(u) + cell / 2, Y(v) + cell / 2, p)
             }
         }
-        // floor and walls found by the camera
-        p.style = Paint.Style.FILL; p.color = Color.argb(60, 200, 200, 200)
-        for (poly in d.floors) if (poly.size > 2) { val q = Path(); poly.forEachIndexed { i, a -> if (i == 0) q.moveTo(X(a[0]), Y(a[1])) else q.lineTo(X(a[0]), Y(a[1])) }; q.close(); cv.drawPath(q, p) }
-        p.style = Paint.Style.STROKE; p.strokeWidth = 8f; p.color = Color.argb(200, 200, 200, 200)
-        for (poly in d.walls) if (poly.size > 1) { val a = poly.minByOrNull { it[0] * 1e3 + it[1] }!!; val b = poly.maxByOrNull { it[0] * 1e3 + it[1] }!!; cv.drawLine(X(a[0]), Y(a[1]), X(b[0]), Y(b[1]), p) }
+        // floor (lowest surfaces), furniture outlines, the room's rectangle and walls found by the camera
+        fun poly(pts: List<DoubleArray>): Path { val q = Path(); pts.forEachIndexed { i, a -> if (i == 0) q.moveTo(X(a[0]), Y(a[1])) else q.lineTo(X(a[0]), Y(a[1])) }; q.close(); return q }
+        p.style = Paint.Style.FILL; p.color = Color.argb(45, 200, 200, 200)
+        for (pl in d.floors) if (pl.size > 2) cv.drawPath(poly(pl), p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 3f * k; p.color = Color.argb(150, 170, 150, 120)
+        for (pl in d.furniture) if (pl.size > 2) cv.drawPath(poly(pl), p)
+        if (d.room.size == 4) { p.strokeWidth = 6f * k; p.color = Color.argb(220, 235, 235, 235); cv.drawPath(poly(d.room), p) }
+        p.strokeWidth = 8f * k; p.color = Color.argb(200, 200, 200, 200)
+        for (pl in d.walls) if (pl.size > 1) {
+            var a = pl[0]; var b = pl[0]; var best = -1.0
+            for (x in pl) for (y in pl) { val dd = Math.hypot(x[0] - y[0], x[1] - y[1]); if (dd > best) { best = dd; a = x; b = y } }
+            cv.drawLine(X(a[0]), Y(a[1]), X(b[0]), Y(b[1]), p)
+        }
         // distance rings
         p.strokeWidth = 2f; p.color = Color.argb(110, 255, 255, 255); p.pathEffect = DashPathEffect(floatArrayOf(10f, 10f), 0f)
         txt.textSize = 24f; txt.color = Color.argb(170, 255, 255, 255)
@@ -78,13 +93,25 @@ class MapView(c: Context) : View(c) {
         }
         d.you?.let { y ->
             cv.save(); cv.translate(X(y[0]), Y(y[1])); cv.rotate(Math.toDegrees(y[2]).toFloat())
-            p.style = Paint.Style.FILL; p.color = Color.WHITE
+            // what the camera sees: a wedge about 65 degrees wide
+            p.style = Paint.Style.FILL; p.color = Color.argb(45, 255, 255, 255)
+            val L = (1.6 * s).toFloat(); val wg = Path(); wg.moveTo(0f, 0f)
+            wg.lineTo(-L * sin(Math.toRadians(32.0)).toFloat(), -L * cos(Math.toRadians(32.0)).toFloat()); wg.lineTo(L * sin(Math.toRadians(32.0)).toFloat(), -L * cos(Math.toRadians(32.0)).toFloat()); wg.close()
+            cv.drawPath(wg, p)
+            p.color = Color.WHITE
             val tri = Path(); tri.moveTo(0f, -26f * k); tri.lineTo(16f * k, 16f * k); tri.lineTo(-16f * k, 16f * k); tri.close(); cv.drawPath(tri, p)
             cv.restore(); p.style = Paint.Style.STROKE
         }
         // marked test sources
         p.color = Color.rgb(95, 211, 154); p.strokeWidth = 7f
         for (t in d.truths) { cv.drawLine(X(t[0]) - 16, Y(t[1]) - 16, X(t[0]) + 16, Y(t[1]) + 16, p); cv.drawLine(X(t[0]) + 16, Y(t[1]) - 16, X(t[0]) - 16, Y(t[1]) + 16, p) }
+        // live: where the sound probably comes from now
+        txt.textAlign = Paint.Align.CENTER
+        for ((q, label) in d.peaks) {
+            p.style = Paint.Style.STROKE; p.strokeWidth = 5f * k; p.color = Color.rgb(255, 92, 92); cv.drawCircle(X(q[0]), Y(q[1]), 22f * k, p)
+            p.style = Paint.Style.FILL; cv.drawCircle(X(q[0]), Y(q[1]), 7f * k, p)
+            if (!compact) { txt.color = Color.WHITE; txt.textSize = 26f; cv.drawText(label, X(q[0]), Y(q[1]) - 32f, txt) }
+        }
         // sources from earlier sweeps: rings
         p.style = Paint.Style.STROKE; p.strokeWidth = 5f * k
         txt.textSize = if (compact) 18f else 24f; txt.textAlign = Paint.Align.CENTER
@@ -101,7 +128,7 @@ class MapView(c: Context) : View(c) {
             if (!compact) cv.drawText("${i + 1}", X(q[0]), Y(q[1]) + 10f, txt)
         }
         p.style = Paint.Style.STROKE
-        if (compact) { txt.textAlign = Paint.Align.CENTER; txt.color = Color.WHITE; txt.textSize = 22f; cv.drawText(d.note.ifEmpty { "tap for the full map" }, cx, height - 12f, txt); p.style = Paint.Style.STROKE; return }
+        if (compact || !legend) { txt.textAlign = Paint.Align.CENTER; txt.color = Color.WHITE; txt.textSize = if (compact) 22f else 28f; cv.drawText(d.note.ifEmpty { "tap for the full map" }, cx, height - 14f, txt); p.style = Paint.Style.STROKE; return }
         // legend
         txt.textAlign = Paint.Align.LEFT; txt.color = Color.WHITE; txt.textSize = 28f
         var ly = height - 228f

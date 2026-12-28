@@ -449,6 +449,13 @@ object SweepMath {
         }
     }
 
+    /** One mic copied to both channels (slightly differently processed): the delay is always 0 and the channels
+     *  agree almost perfectly.  S26 Ultra, "mic" source with the back mic: 0 samples in 226 of 226 windows. */
+    fun isCopy(a: FloatArray, b: FloatArray, fs: Double): Boolean {
+        val (tau, coh) = tdoaMedian(a, b, fs)
+        return coh > 0.6 && abs(tau) * fs < 0.5
+    }
+
     /** Median time difference t_ch0 - t_ch1 (s) and median coherence over 4096-sample windows of a still recording. */
     fun tdoaMedian(a: FloatArray, b: FloatArray, fs: Double): Pair<Double, Double> {
         val taus = ArrayList<Double>(); val qs = ArrayList<Double>(); val n = 4096; var i = 0

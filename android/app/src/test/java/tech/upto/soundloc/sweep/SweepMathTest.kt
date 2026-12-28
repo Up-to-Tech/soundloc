@@ -187,6 +187,49 @@ class SweepMathTest {
         assertTrue("B heard around 12-17 s", b.spans.any { it.first <= 15 && it.second >= 14 } && b.activeShare < 0.6)
     }
 
+    private fun wav(name: String): Triple<FloatArray, FloatArray, Double> {
+        val bytes = javaClass.classLoader!!.getResourceAsStream(name)!!.readBytes()
+        val fs = java.nio.ByteBuffer.wrap(bytes, 24, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int.toDouble()
+        val bb = java.nio.ByteBuffer.wrap(bytes, 44, bytes.size - 44).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val n = bb.remaining() / 2
+        return Triple(FloatArray(n) { bb.get(2 * it) / 32768f }, FloatArray(n) { bb.get(2 * it + 1) / 32768f }, fs)
+    }
+
+    @Test fun copiedChannelsAreNotAMicPair() {
+        // a real recording from the S26 Ultra ("mic", back mic, 96 kHz): one mic on both channels
+        val (a, b, fs) = wav("s26_mic_back_copy_1s.wav")
+        val (tau, coh) = V.tdoaMedian(a, b, fs)
+        println("S26 mic/back: delay ${"%.1f".format(tau * fs)} samples, coherence ${"%.2f".format(coh)}, copy ${V.isCopy(a, b, fs)}")
+        assertTrue(V.isCopy(a, b, fs))
+        // two real mics 15 cm apart hearing room noise from all around, and one noise from a side: not copies
+        seed = 77L
+        val n = 48000; val d = 15
+        val src = FloatArray(n + 100) { g().toFloat() }
+        val diffuseA = FloatArray(n) { g().toFloat() }; val diffuseB = FloatArray(n) { g().toFloat() }
+        val sideA = FloatArray(n) { src[it + 50] + 0.3f * diffuseA[it] }; val sideB = FloatArray(n) { src[it + 50 - d] + 0.3f * diffuseB[it] }
+        // a diffuse room: 80 noises from random directions, each reaching the two mics up to 21 samples apart (14 cm at 48 kHz, around the body)
+        val roomA = FloatArray(n); val roomB = FloatArray(n)
+        repeat(80) { val lag = ((2 * rnd() - 1) * 21).roundToInt(); val z = FloatArray(n + 60) { g().toFloat() }
+            for (i in 0 until n) { roomA[i] += z[i + 30]; roomB[i] += z[i + 30 - lag] } }
+        for (i in 0 until n) { roomA[i] += 0.3f * diffuseA[i] * 9f; roomB[i] += 0.3f * diffuseB[i] * 9f }
+        val (_, qRoom) = V.tdoaMedian(roomA, roomB, 48000.0); val (_, qSide) = V.tdoaMedian(sideA, sideB, 48000.0)
+        println("coherence: copy ${"%.2f".format(coh)}, diffuse room ${"%.2f".format(qRoom)}, side source ${"%.2f".format(qSide)}")
+        println("side source 15 samples: copy ${V.isCopy(sideA, sideB, 48000.0)}; diffuse room: copy ${V.isCopy(roomA, roomB, 48000.0)}")
+        assertTrue(!V.isCopy(sideA, sideB, 48000.0) && !V.isCopy(roomA, roomB, 48000.0))
+    }
+
+    @Test fun liveMapIsQuickEnough() {
+        // one live update: 160 windows scored on 48 x 48 cells at 4 heights (the app does this about every 1.5 s)
+        seed = 31L
+        val meas = sweep(listOf(Src(target, 700.0, 8000.0, 1.0)), N = 160, bands = true)
+        val m = SweepMath.Model(meas, 0.15)
+        val t = System.nanoTime(); var best = 0.0
+        for (j in 0 until 48) for (i in 0 until 48) for (h in 0 until 4) best = max(best, m.at(doubleArrayOf(-4.8 + i * 0.2, 0.2 + h * 0.5, -4.8 + j * 0.2)))
+        val s = (System.nanoTime() - t) / 1e9
+        println("live update: %.2f s on this machine, best fit %.2f".format(s, best))
+        assertTrue(s < 0.5)
+    }
+
     @Test fun swappingKeepsBandsAndTimes() {
         val m = SweepMath.Meas(doubleArrayOf(0.0, 0.0, 0.0), doubleArrayOf(0.0, 1.0, 0.0), listOf(SweepMath.Cand(0.3, 1.0, 2)), 0.5, 12.5)
         val s = V.swapped(listOf(m))[0]

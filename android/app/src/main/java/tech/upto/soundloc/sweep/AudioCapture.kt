@@ -90,6 +90,8 @@ class AudioCapture(private val ctx: Context) {
     private val rawMaxFrames get() = 90L * fs                    // keep at most 90 s
 
     @Volatile var sweeping = false
+    /** Windows also go to the listener for the live map. */
+    @Volatile var live = false
     @Volatile var snapping = false
     /** Detect short sounds during a sweep too (clicks, knocks, scratches). */
     @Volatile var events = false
@@ -171,16 +173,19 @@ class AudioCapture(private val ctx: Context) {
             r.release()
             val frames = got / 2
             val a = FloatArray(frames) { buf[2 * it] }; val b = FloatArray(frames) { buf[2 * it + 1] }
-            val ok = frames > fs / 2 && SweepMath.isStereo(a.copyOfRange(fs / 10, frames), b.copyOfRange(fs / 10, frames))
+            val ok0 = frames > fs / 2 && SweepMath.isStereo(a.copyOfRange(fs / 10, frames), b.copyOfRange(fs / 10, frames))
             var e0 = 0.0; var e1 = 0.0; for (i in 0 until frames) { e0 += a[i] * a[i]; e1 += b[i] * b[i] }
             val gap = if (e0 > 0 && e1 > 0) "%.1f dB".format(10 * log10(e0 / e1)) else "-"
             // how consistent the two channels are on the room's own sound: processing (noise reduction, stereo effects) lowers it
-            val coh = if (ok) SweepMath.tdoaMedian(a.copyOfRange(fs / 10, frames), b.copyOfRange(fs / 10, frames), fs.toDouble()).second else 0.0
-            report.add("$name, $dn: ${if (ok) "two separate channels ✓" else "one channel"} (level gap $gap${if (ok) ", coherence on the room's sound ${"%.2f".format(coh)}" else ""})")
+            val (_, coh) = if (ok0) SweepMath.tdoaMedian(a.copyOfRange(fs / 10, frames), b.copyOfRange(fs / 10, frames), fs.toDouble()) else Pair(0.0, 0.0)
+            // one mic copied to both channels (slightly differently processed): the delay is always 0 and the channels agree almost perfectly
+            val copy = ok0 && SweepMath.isCopy(a.copyOfRange(fs / 10, frames), b.copyOfRange(fs / 10, frames), fs.toDouble())
+            val ok = ok0 && !copy
+            report.add("$name, $dn: ${if (ok) "two separate channels ✓" else if (copy) "one mic copied to both channels ✗ (delay always 0)" else "one channel"} (level gap $gap${if (ok0) ", coherence on the room's sound ${"%.2f".format(coh)}" else ""})")
             progress(report.last())
             if (ok) {
                 // Both physical mics active matters more than the source name: Samsung marks every channel "processed".
-                val rank = (if (direct) 20 else 0) + (if (bothMics) 10 else 0) + (coh * 12).roundToInt() + when { name.startsWith("unprocessed") -> 3; name == "camcorder" -> 2; name == "voice recognition" -> 1; else -> 0 }
+                val rank = (if (direct) 20 else 0) + (if (bothMics) 10 else 0) + when { name.startsWith("unprocessed") -> 3; name == "camcorder" -> 2; name == "voice recognition" -> 1; else -> 0 }
                 found.add(choice to rank)
                 if (direct) report.add("    channels map directly to single mics ✓")
             }
@@ -296,7 +301,7 @@ class AudioCapture(private val ctx: Context) {
                 for (i in 0 until n) {
                     val a = buf[2 * i]; val b = buf[2 * i + 1]; val idx = ((w + i) % ringN).toInt()
                     ring0[idx] = a; ring1[idx] = b; e += (a * a + b * b).toDouble()
-                    if (sweeping) {
+                    if (sweeping || live) {
                         if (wn == 0) wStart = w + i
                         wb0[wn] = a.toDouble(); wb1[wn] = b.toDouble(); wn++
                         if (wn == win) {
