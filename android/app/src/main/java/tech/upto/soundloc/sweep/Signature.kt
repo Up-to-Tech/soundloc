@@ -118,7 +118,8 @@ object Signature {
 
     /** A source's signature. */
     class Sig(val excess: FloatArray, val centroidHz: Double, val breadth: Double, val tonalHz: Double?, val harmonics: Int,
-              val crest: Double, val fluct: Double, val share: Double, val windows: Int, val clicks: Int, val periodS: Double?)
+              val crest: Double, val fluct: Double, val share: Double, val windows: Int, val clicks: Int, val periodS: Double?,
+              val voiced: Double = 0.0, val pitchSpread: Double = 0.0)
 
     /**
      * [own]: the windows attributed to the source; [background]: windows attributed to none; [clickTimes]: times (s)
@@ -169,6 +170,20 @@ object Signature {
                 tonal = f0; harm = (2..24).count { f0 * it < 12000 && present(f0 * it) >= 0.25 }
             }
         }
+        // voiced: a window whose peaks are harmonics of one pitch between 80 and 400 Hz (a voice, a singer, an instrument);
+        // a dishwasher or a washing machine varies as much but has no pitch
+        fun pitchOf(ps: List<Float>): Double? {
+            if (ps.size < 2) return null
+            var best: Double? = null; var bestN = 1
+            for (p in ps) for (k in 1..12) { val f0 = p.toDouble() / k; if (f0 < 80 || f0 > 400) continue
+                val c = ps.count { q -> val r = q / f0; r.roundToInt() >= 1 && abs(r - r.roundToInt()) < 0.03 * r.roundToInt() }
+                if (c > bestN || (c == bestN && best != null && f0 > best)) { bestN = c; best = f0 } }
+            return best
+        }
+        val pitches = ownPeaks.mapNotNull { pitchOf(it) }
+        val voiced = if (ownPeaks.isEmpty()) 0.0 else pitches.size.toDouble() / ownPeaks.size
+        // how much the pitch moves between windows (a machine: under 2 %; a voice: 10 % and more)
+        val pitchSpread = if (pitches.size < 4) 0.0 else pitches.sorted().let { (it[it.size * 3 / 4] - it[it.size / 4]) / it[it.size / 2] }
         // crest and level belong to the whole window: only windows where nothing else matched
         val solo = own.filterIndexed { i, _ -> exclusive == null || exclusive[i] }
         val crest = solo.map { it.crest.toDouble() }.sorted().let { if (it.isEmpty()) 0.0 else it[it.size / 2] }
@@ -179,7 +194,7 @@ object Signature {
             val iv = clickTimes.sorted().zipWithNext { a, b -> b - a }.filter { it > 0.05 }.sorted()
             if (iv.size >= 3) { val md = iv[iv.size / 2]; val mad = iv.map { abs(it - md) }.sorted()[iv.size / 2]; if (mad < 0.25 * md) period = md }
         }
-        return Sig(excess, centroid, flat, tonal, harm, crest, fluct, share, own.size, clickTimes.size, period)
+        return Sig(excess, centroid, flat, tonal, harm, crest, fluct, share, own.size, clickTimes.size, period, voiced, pitchSpread)
     }
 
     /** What it probably is: a label, everyday examples relevant to finding faults, confidence 0..1, and the facts used. */
@@ -199,6 +214,7 @@ object Signature {
         facts.add(if (steady) "steady" else if (s.share < 0.4) "comes and goes" else "varies")
         if (s.crest > 8) facts.add("impulsive")
         if (s.clicks > 0) facts.add("${s.clicks} clicks")
+        if (s.voiced >= 0.25 && s.pitchSpread > 0.08) facts.add("pitch moving, ${(s.voiced * 100).roundToInt()}% of the time")
         s.periodS?.let { facts.add("every %.1f s".format(it)) }
         val n = s.windows + s.clicks
         val sure = (n / 40.0).coerceAtMost(1.0)
@@ -206,14 +222,15 @@ object Signature {
         val w = when {
             impulsive && s.periodS != null -> What("regular ticking or dripping", "a drip, a clock, a relay, a pipe ticking as it heats up", 0.5 + 0.4 * sure, "")
             impulsive -> What("crackling, tapping or scratching", "a fire, a hot pipe expanding, a mouse or insect, a loose part rattling", 0.45 + 0.4 * sure, "")
+            s.voiced >= 0.25 && s.pitchSpread > 0.08 && !steady -> What("voice, TV or music", "people talking, a TV or radio, someone singing", 0.45 + 0.35 * sure, "")
             s.tonalHz != null && s.tonalHz < 400 && mains(s.tonalHz, mainsHz) -> What("electrical hum", "a transformer, a fridge or freezer compressor, a ballast, a power supply", 0.5 + 0.4 * sure, "")
             s.tonalHz != null && s.tonalHz < 2000 -> What("motor, fan or engine", "a pump, a fan, a compressor, an engine" +
                 if (s.harmonics >= 2) " (about ${(s.tonalHz * 60).roundToInt()} turns a minute if one turn makes one cycle)" else "", 0.45 + 0.4 * sure, "")
             s.tonalHz != null -> What("whine or whistle", "electronics, a charger, a worn bearing, air or gas escaping through a small hole", 0.45 + 0.4 * sure, "")
             s.breadth > 0.5 && s.centroidHz > 4000 -> What("hiss", "a gas, air or steam leak, water under pressure, a ventilation outlet", (if (steady) 0.55 else 0.4) + 0.35 * sure, "")
-            s.centroidHz in 300.0..3500.0 && s.fluct > 4 && !steady -> What("voice, TV or music", "people talking, a TV or radio", 0.4 + 0.3 * sure, "")
-            s.breadth > 0.5 && s.centroidHz in 800.0..4000.0 -> What("running water or rustling", "a tap, a cistern filling, water in a pipe, wind in leaves", 0.35 + 0.3 * sure, "")
-            s.centroidHz in 1.0..800.0 -> What("rumble", "traffic or wind through an open window, a boiler, a pump, a washing machine", 0.35 + 0.3 * sure, "")
+            s.centroidHz in 300.0..4000.0 && !steady -> What("water or a machine cycle", "a dishwasher or washing machine (water splashing, the drum turning), a tap turned on and off, a bin or cupboard", 0.35 + 0.3 * sure, "")
+            s.breadth > 0.5 && s.centroidHz in 800.0..4000.0 -> What("running water or rustling", "a tap, a cistern filling, water in a pipe, a dishwasher spraying", 0.35 + 0.3 * sure, "")
+            s.centroidHz in 1.0..800.0 -> What("rumble", "traffic or wind through an open window, a boiler, a pump, a dishwasher or washing machine", 0.35 + 0.3 * sure, "")
             else -> What("unclassified sound", "", 0.2, "")
         }
         return What(w.label, w.examples, w.confidence.coerceAtMost(0.9), facts.joinToString(", "))

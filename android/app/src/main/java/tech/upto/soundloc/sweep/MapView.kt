@@ -32,16 +32,26 @@ class MapView(c: Context) : View(c) {
         val memory: List<Mem> = emptyList(),
         val furniture: List<List<DoubleArray>> = emptyList(),   // tables, seats: outlines
         val room: List<DoubleArray> = emptyList(),              // estimated room rectangle, 4 corners
-        val peaks: List<Pair<DoubleArray, String>> = emptyList()) // live: where sound probably comes from now
+        val peaks: List<Pair<DoubleArray, String>> = emptyList(),
+        // the map's frame in the world, so that you can move on it between refreshes
+        val centre: DoubleArray? = null, val right: DoubleArray? = null, val fwd: DoubleArray? = null) // live: where sound probably comes from now
 
     /** Small corner version: no legend, smaller marks; tapping it opens the full map. */
     var compact = false
     /** Legend under the map (full screen only). */
     var legend = true
+    /** Where you are and where you look, updated many times a second between map refreshes. */
+    private var youLive: DoubleArray? = null
+    fun setYou(cam: DoubleArray, fwd: DoubleArray?) {
+        val d = data; val c = d.centre ?: return; val r = d.right ?: return; val f = d.fwd ?: return
+        val x = cam[0] - c[0]; val y = cam[1] - c[1]; val z = cam[2] - c[2]; val g = fwd ?: f
+        youLive = doubleArrayOf(x * r[0] + y * r[1] + z * r[2], x * f[0] + y * f[1] + z * f[2], Math.atan2(g[0] * r[0] + g[2] * r[2], g[0] * f[0] + g[2] * f[2]))
+        postInvalidateOnAnimation()
+    }
     @Volatile var data = Data()
-        set(v) { field = v; if (v.heatN > 0 && v.heat.size == v.heatN * v.heatN) heatS.set(v.heat, v.heatN, v.heatN) else heatS.clear(); postInvalidateOnAnimation() }
+        set(v) { field = v; youLive = null; if (v.heatN > 0 && v.heat.size == v.heatN * v.heatN) heatS.set(v.heat, v.heatN, v.heatN) else heatS.clear(); postInvalidateOnAnimation() }
     // the heat fades from one update to the next (about every 0.7 s) instead of jumping
-    private val heatS = SmoothHeat(durMs = 650, alphaLo = 50, alphaHi = 130)
+    private val heatS = SmoothHeat(durMs = 380, alphaLo = 50, alphaHi = 130)
     private val heatR = android.graphics.RectF()
 
     private val bandCol = intArrayOf(Color.rgb(178, 132, 255), Color.rgb(89, 182, 255), Color.rgb(255, 138, 76), Color.rgb(255, 214, 102))
@@ -49,7 +59,8 @@ class MapView(c: Context) : View(c) {
     private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 30f }
 
     override fun onDraw(cv: Canvas) {
-        val d = data
+        val d0 = data; val yl = youLive
+        val d = if (yl != null) Data(d0.path, yl, d0.heat, d0.heatN, d0.heatR, d0.sources, d0.truths, d0.floors, d0.walls, d0.note, d0.memory, d0.furniture, d0.room, d0.peaks, d0.centre, d0.right, d0.fwd) else d0
         val k = if (compact) 0.55f else 1f
         if (compact) { p.style = Paint.Style.FILL; p.color = Color.argb(200, 11, 15, 20); cv.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), 24f, 24f, p) }
         else cv.drawColor(Color.argb(235, 11, 15, 20))

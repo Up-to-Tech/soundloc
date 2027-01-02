@@ -25,6 +25,22 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.18: live what and where, arrow fix, quicker map
+
+- **Live estimate, no button**: every live-map peak gets "sounds like" and where (from the last ~10 s of windows,
+  attributed band by band as after a full analysis), listed on screen and drawn as red rings with labels on the
+  camera. Locate is renamed Full analysis: the whole sweep, sounds that come and go, and precision.
+- **Arrow fix**: for a source behind the camera the off-screen arrow pointed the wrong way (the side was flipped by
+  the negative w); now it points the way to turn.
+- **Map**: refreshed every 0.4 s (was 0.7 s) with the same memory; your position and heading move 12 times a second;
+  the map no longer re-centres at each refresh (only once you are 0.8 m away); mini-map 125 dp (was 165).
+- **Voice needs a pitch**: "voice, TV or music" only when the window peaks are harmonics of a pitch between 80 and
+  400 Hz that moves (a dishwasher, a washing machine or a bin varies as much but has no pitch); new "water or a
+  machine cycle" for varying noise without pitch. Tests: a pitched voice and a dishwasher-like sound.
+- **Save raw data keeps the sweep's camera positions** (they were taken from the last minute of the pose ring, so a
+  recording saved a few minutes later had none from the sweep).
+- ReplayTest: a shared recording replayed through the app's code (SOUNDLOC_REPLAY=path/to/zip).
+
 ### Version 0.17: faster and smoother
 
 - **Per window 7x faster** (10.4 → 1.4 ms on the test machine): one FFT per window shared by the four bands

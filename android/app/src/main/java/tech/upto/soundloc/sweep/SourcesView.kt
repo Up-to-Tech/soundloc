@@ -32,7 +32,7 @@ class SourcesView(c: Context) : View(c) {
         y += 40f; t.textSize = 26f; t.color = Color.argb(180, 255, 255, 255)
         cv.drawText("\"Sounds like\": plain rules on each source's own sound, not certainties · tap to close", pad, y, t); t.color = Color.WHITE
         y += 24f
-        if (cards.isEmpty()) { y += 50f; t.textSize = 32f; cv.drawText("No source to describe yet: press Locate after a sweep.", pad, y, t); return }
+        if (cards.isEmpty()) { y += 50f; t.textSize = 32f; cv.drawText("No source to describe yet: press Full analysis after a sweep.", pad, y, t); return }
         for (c in cards) {
             if (y > height - 160) break
             y += 24f

@@ -66,11 +66,19 @@ class SignatureTest {
         assertEquals("regular ticking or dripping", sig(20, { DoubleArray(n) { i -> if (i in 2000..2040) g() * 3 else 0.0 } }, (1..10).map { it * 0.8 }, 0.3).label)
     }
 
-    @Test fun modulatedMidNoiseIsAVoice() {
-        label = "300-3000 Hz, 4 Hz syllables"
-        // a level that rises and falls with syllables: each window at a different point of the 4 Hz envelope, some silent
-        assertEquals("voice, TV or music", sig(40, { t0 -> val env = 0.05 + abs(sin(2 * PI * 4 * t0 / fs)) * (if ((t0 / n) % 5 == 0L) 0.1 else 1.0)
-            bandNoise(300.0, 3000.0).map { it * env }.toDoubleArray() }, share = 0.5).label)
+    @Test fun pitchedSyllablesAreAVoice() {
+        label = "voice: pitch 110-200 Hz, syllables"
+        // each window a vowel: harmonics of a pitch that changes from window to window, louder around 500-2500 Hz, with a syllable envelope
+        assertEquals("voice, TV or music", sig(40, { t0 -> val f0 = 110 + 90 * rnd(); val env = 0.05 + abs(sin(2 * PI * 4 * t0 / fs)) * (if ((t0 / n) % 5 == 0L) 0.1 else 1.0)
+            val ph = DoubleArray(25) { 2 * PI * rnd() }
+            DoubleArray(n) { i -> var v = 0.0; for (k in 1..24) { val f = k * f0; val a = if (f in 500.0..2500.0) 1.0 else 0.3; v += a / sqrt(k.toDouble()) * sin(2 * PI * f * (t0 + i) / fs + ph[k]) }; 0.2 * env * v } }, share = 0.5).label)
+    }
+
+    @Test fun varyingNoiseWithoutPitchIsAMachine() {
+        label = "dishwasher: 200-3000 Hz, sloshing"
+        // water splashing inside a machine: broadband, its level wandering from window to window, no pitch
+        assertEquals("water or a machine cycle", sig(40, { t0 -> val env = 0.1 + 0.9 * abs(sin(2 * PI * 0.7 * t0 / fs + rnd()))
+            bandNoise(200.0, 3000.0).map { it * env }.toDoubleArray() }, share = 0.5).label)
     }
 
     @Test fun windowsGoToTheirSource() {
