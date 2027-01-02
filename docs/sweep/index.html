@@ -89,6 +89,7 @@ a{color:var(--cool)}
 <p id="micsay">Tap Check the mics. It tries every microphone and setting this phone offers, about one second each, and keeps the first one that gives two separate channels.</p>
 <div class="row"><button class="go" id="miccheck" type="button">Check the mics</button><button id="miccopy" type="button" hidden>Copy the report</button></div>
 <ol class="steps" id="microws"></ol>
+<p id="getapp" hidden><a href="app/soundloc-sweep.apk"><b>Get the Android app</b></a>: it reads both microphones directly, which web pages cannot do on this phone. <a href="https://github.com/Up-to-Tech/soundloc/tree/main/android#install-on-the-phone">How to install it</a>.</p>
 </div>
 </section>
 
@@ -108,6 +109,7 @@ a{color:var(--cool)}
 <p>Every 85 ms the app compares the top and bottom mics. The time difference between them gives a cone of directions around the phone's long axis. WebXR (ARCore) says where the phone was and how it was tilted at that moment. Cones from points up to a metre apart cross at the source, so you get its distance, not only its direction.</p>
 <p>Above about 1 kHz a pure tone fits more than one time difference between two mics 15 cm apart. The app keeps up to three candidates per window and lets the whole sweep decide. Broadband sounds such as fans, hisses and motors with many harmonics work best; a single pure beep is the hardest.</p>
 <p>It needs Chrome on an Android phone that supports ARCore and gives both mics as stereo. iPhones have no WebXR in Safari and give one mic, so on an iPhone only the demo works. Results so far come from simulation; real phones add their own errors.</p>
+<p>If your phone gives this page only one microphone, use <a href="app/soundloc-sweep.apk">the Android app</a> (<a href="https://github.com/Up-to-Tech/soundloc/tree/main/android#install-on-the-phone">how to install</a>). It reads both mics directly.</p>
 <p>Part of <a href="https://github.com/Up-to-Tech/soundloc">SoundLoc</a>. For one-off knocks and clicks, use <a href="../finder/">the phone finder</a>.</p>
 </details>
 </div>
@@ -242,7 +244,7 @@ $('miccheck').addEventListener('click',async()=>{
     const c={...m};if(d.deviceId)c.deviceId={exact:d.deviceId};
     const label=(d.label||('microphone '+(k+1)))+', '+name;let line;
     try{const st=await navigator.mediaDevices.getUserMedia({audio:c}),set=st.getAudioTracks()[0].getSettings(),r=await measure(st,1);st.getTracks().forEach(t=>t.stop());
-      line=`${label}: ${r.stereo?'two separate channels ✓':r.two?'two channels, but identical':'one channel'} (reported ${set.channelCount??'?'} ch, ${set.sampleRate??'?'} Hz${r.ratio==null?'':`, level gap ${r.ratio.toFixed(1)} dB`})`;
+      line=`${label}: ${r.stereo?'two separate channels ✓':r.two?'one channel, copied twice':'one channel'} (reported ${set.channelCount??'?'} ch, ${set.sampleRate??'?'} Hz${r.ratio==null?'':`, level gap ${r.ratio.toFixed(1)} dB`})`;
       if(r.stereo&&!best)best={c,label}}
     catch(e){line=`${label}: refused (${e.name})`}
     report.push(line);const li=document.createElement('li');li.textContent=line;$('microws').append(li);
@@ -252,7 +254,7 @@ $('miccheck').addEventListener('click',async()=>{
   if(best){MIC=best.c;try{localStorage.setItem('soundloc-sweep-mic',JSON.stringify(MIC))}catch(e){}
     $('micsay').textContent=`Found: ${best.label}. Sweep will use it. Measure the mics again with the finger snaps, then start the sweep.`;
     await startAudio();showCal()}
-  else{$('micsay').textContent=`None of the ${report.length} tests gave two separate channels: on this phone, Chrome passes only one microphone to web pages. Sweep cannot run here as it is. Copy the report and send it, so a one-mic mode can be tuned for this phone.`;await startAudio()}
+  else{$('micsay').textContent=`None of the ${report.length} tests gave two separate channels: on this phone, Chrome passes only one microphone to web pages. Sweep cannot run here as it is. Use the Android app below, which reads both microphones directly.`;$('getapp').hidden=false;await startAudio()}
 });
 $('miccopy').addEventListener('click',async()=>{const t=['SoundLoc Sweep mic check',navigator.userAgent,...report].join('\n');
   try{await navigator.clipboard.writeText(t);$('miccopy').textContent='Copied'}catch(e){$('miccopy').textContent='Copy failed: take a screenshot'}});

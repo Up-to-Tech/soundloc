@@ -139,6 +139,20 @@ afar it shows the direction, and a second sweep from about 1 m gives the spot.
   `node tests/sweep_e2e.js` (the whole page in headless Chromium, with a fake AR session
   and a fake stereo microphone; serve `docs/` on port 8811 first).
 
+## Test bench and replay (Android app)
+
+The app's **Test bench** decides whether a phone is good enough: a mic physics test (is the
+timing between the two channels physical?), six standard cases with a known answer, and a report
+card. Test sounds: https://up-to-tech.github.io/soundloc/sweep/testsounds/. Any test run can be
+exported and replayed here:
+
+```
+python -m soundloc.replay run.zip                 # both mic orders, error against the marked truth
+python -m soundloc.replay run.zip --band 2000 5000
+```
+
+See `android/README.md` for the protocol and pass marks.
+
 ## Placement rules
 
 * **Surround the area.** Precision is best inside the convex hull of the mics, so put mics on
