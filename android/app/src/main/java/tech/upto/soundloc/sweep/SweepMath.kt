@@ -449,6 +449,36 @@ object SweepMath {
         }
     }
 
+    /**
+     * Echo handling: the start of a sound reaches the mics straight from the source, a few milliseconds before
+     * its echoes off walls and floor.  Returns the [len] samples from just before the first onset in the window
+     * (energy in 1/16-window blocks rising 4x over the quietest block before it, or over [prevTail], the last
+     * block of the previous window), or null when the window holds no onset.
+     */
+    fun onsetSegment(x0: DoubleArray, x1: DoubleArray, prevTail: Double, len: Int = x0.size / 2): Pair<DoubleArray, DoubleArray>? {
+        val n = x0.size; val nb = 16; val blk = n / nb
+        val e = DoubleArray(nb) { b -> var s = 0.0; for (i in b * blk until (b + 1) * blk) s += x0[i] * x0[i] + x1[i] * x1[i]; s / blk }
+        var quiet = if (prevTail > 0) prevTail else Double.MAX_VALUE
+        for (b in 0 until nb) {
+            if (quiet < Double.MAX_VALUE && e[b] > 4 * quiet && e[b] > 1e-12) {
+                val start = max(0, min(n - len, (b - 1) * blk + blk / 2))
+                return Pair(x0.copyOfRange(start, start + len), x1.copyOfRange(start, start + len))
+            }
+            quiet = min(quiet, e[b])
+        }
+        return null
+    }
+
+    /** Energy of the last 1/16 of a window, for [onsetSegment] on the next one. */
+    fun tailEnergy(x0: DoubleArray, x1: DoubleArray): Double { val n = x0.size; val blk = n / 16; var s = 0.0
+        for (i in n - blk until n) s += x0[i] * x0[i] + x1[i] * x1[i]; return s / blk }
+
+    /** The mirror image of [x] in a plane through [p0] with unit normal [nrm]: where an echo off that plane seems to come from. */
+    fun mirror(x: DoubleArray, p0: DoubleArray, nrm: DoubleArray): DoubleArray {
+        val d = (x[0] - p0[0]) * nrm[0] + (x[1] - p0[1]) * nrm[1] + (x[2] - p0[2]) * nrm[2]
+        return doubleArrayOf(x[0] - 2 * d * nrm[0], x[1] - 2 * d * nrm[1], x[2] - 2 * d * nrm[2])
+    }
+
     /** One mic copied to both channels (slightly differently processed): the delay is always 0 and the channels
      *  agree almost perfectly.  S26 Ultra, "mic" source with the back mic: 0 samples in 226 of 226 windows. */
     fun isCopy(a: FloatArray, b: FloatArray, fs: Double): Boolean {

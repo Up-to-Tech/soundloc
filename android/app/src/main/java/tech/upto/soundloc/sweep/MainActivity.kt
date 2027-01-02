@@ -87,7 +87,11 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     @Volatile private var livePeaks: List<DoubleArray> = emptyList()
     @Volatile private var liveNote = ""
     @Volatile private var orderDecided = false
-    private var bigMap = false
+    /** Echo handling: only the first 10.7 ms of each sound (before echoes arrive). */
+    @Volatile private var echoFirst = false
+    @Volatile private var prevTail = 0.0
+    @Volatile private var onsets = 0
+    @Volatile private var camLayer = true
     /** Where sound came from, accumulated over sweeps on the floor plane: 25 cm cells, fading by half every 10 min. */
     private val memCell = 0.25; private val memN = 64
     private var memGrid = FloatArray(0); private var memOrigin: DoubleArray? = null; private var memT = 0L
@@ -176,12 +180,12 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             setOnLongClickListener { forget(); true } }
         miniOn = getSharedPreferences("sweep", MODE_PRIVATE).getBoolean("minimap", true)
         miniMap = MapView(this).apply { compact = true; visibility = View.GONE
-            setOnClickListener { toggleMap(result) }
+            setOnClickListener { mapOpen = true; mapView.visibility = View.VISIBLE }
             setOnLongClickListener { setMini(false); true } }
         miniChip = button(false).apply { text = "Mini-map"; textSize = 14f; visibility = View.GONE; setOnClickListener { setMini(true) } }
         root.addView(heat, FrameLayout.LayoutParams(-1, -1))
         root.addView(mapView, FrameLayout.LayoutParams(-1, -1).apply { setMargins(0, dp(150f).toInt(), 0, dp(150f).toInt()) })
-        root.addView(miniMap, FrameLayout.LayoutParams(dp(140f).toInt(), dp(140f).toInt(), Gravity.TOP or Gravity.START).apply { setMargins(dp(8f).toInt(), dp(290f).toInt(), 0, 0) })
+        root.addView(miniMap, FrameLayout.LayoutParams(dp(165f).toInt(), dp(165f).toInt(), Gravity.TOP or Gravity.START).apply { setMargins(dp(8f).toInt(), dp(290f).toInt(), 0, 0) })
         root.addView(miniChip, FrameLayout.LayoutParams(-2, dp(44f).toInt(), Gravity.TOP or Gravity.START).apply { setMargins(dp(8f).toInt(), dp(290f).toInt(), 0, 0) })
         gl.post(miniTick)
         repeat(4) { val o = MarkerView(this, Color.rgb(255, 214, 102)).apply { visibility = View.GONE }; others.add(o); root.addView(o, FrameLayout.LayoutParams(dp(200f).toInt(), dp(90f).toInt())) }
@@ -217,6 +221,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         if (p.getInt("version", 0) < 4) p.edit().clear().putInt("version", 4).apply()   // calibrations from 0.1-0.3 may be wrong
         spacing = p.getFloat("spacing", 0.15f).toDouble(); offset = p.getFloat("offset", 0f).toDouble()
         calibrated = p.getBoolean("calibrated", false)
+        echoFirst = p.getBoolean("echoFirst", false); camLayer = p.getBoolean("camLayer", true)
         if (p.contains("selfSpacing")) selfSpacing = p.getFloat("selfSpacing", 0.15f).toDouble()
         if (calibrated) geometry = "finger snaps: ${"%.1f".format(abs(spacing) * 100)} cm along the long axis"
         show(St.PERMS)
@@ -277,7 +282,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 benchCase = null
                 buttons("Start sweep" to { newSweep() }, "Test bench" to { show(St.BENCH) },
                     "Mic report" to { showMicReport() },
-                    "Finger snaps" to { show(St.CAL) }) }
+                    "Settings…" to { settings() }) }
             St.BENCH -> { benchCase = null; title.text = "Test bench · " + if (oneDevice) "one device" else "two devices"
                 sub.text = (if (oneDevice) "Only this phone: its own speakers, your knuckle and the sounds already in the room.\n1. Mic self-test with the phone's speakers\n2. Knock and household-sound tests, about 3 runs each\n3. Report card"
                             else "A second device plays the test sounds: up-to-tech.github.io/soundloc/sweep/testsounds\n1. Mic physics test (also calibrates)\n2. Standard cases, about 3 runs each\n3. Report card") + "\nBack returns to the main screen."
@@ -563,8 +568,16 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         val p = nearestPose(centreNanos) ?: return
         val fs = audio.fs.toDouble()
         val picked = !(bandLo <= 200.0 && bandHi in 7999.0..8001.0)
-        val (raw, q) = if (picked) SweepMath.bandCandidates(x0, x1, fs, spacing, offset, listOf(bandLo to bandHi), listOf(-1), k = 3)
-                       else SweepMath.bandCandidates(x0, x1, fs, spacing, offset, SweepMath.BANDS, SweepMath.BANDS.indices.toList())
+        var a0 = x0; var a1 = x1
+        if (echoFirst) {
+            // only the start of a sound: it comes straight from the source, before the echoes (simulated hidden source: 43 -> 96 % right)
+            val seg = SweepMath.onsetSegment(x0, x1, prevTail, 512 * audio.fs / 48000)
+            prevTail = SweepMath.tailEnergy(x0, x1)
+            if (seg == null) return
+            a0 = seg.first; a1 = seg.second; if (audio.sweeping) onsets++
+        }
+        val (raw, q) = if (picked) SweepMath.bandCandidates(a0, a1, fs, spacing, offset, listOf(bandLo to bandHi), listOf(-1), k = 3)
+                       else SweepMath.bandCandidates(a0, a1, fs, spacing, offset, SweepMath.BANDS, SweepMath.BANDS.indices.toList())
         val cands = raw.map { SweepMath.Cand(it.cos * orderSign, it.w, it.band) }
         synchronized(liveMeas) { liveMeas.add(SweepMath.Meas(p.pos, p.axis, cands, q)); if (liveMeas.size > 400) liveMeas.subList(0, 100).clear() }
         if (!audio.sweeping) return
@@ -574,7 +587,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
 
     // ------------------------------------------------------------------ sweep
     private fun newSweep() {
-        synchronized(meas) { meas.clear() }; synchronized(poses) { poses.clear() }; result = null; clicks = 0; orderSign = 1.0; sweepT0 = 0L
+        synchronized(meas) { meas.clear() }; synchronized(poses) { poses.clear() }; result = null; clicks = 0; orderSign = 1.0; sweepT0 = 0L; onsets = 0
         guideFrame = null; guideT0 = SystemClock.uptimeMillis(); live.reset(); jumps = 0; lastCam = null
         sweepStartCam = null; movedFar = false; synchronized(levels) { levels.clear() }
         audio.rawReset(); audio.rawOn = true
@@ -595,7 +608,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         val (w, t, n) = coverage(); val secs = n * 4096.0 / audio.fs
         fun bar(v: Double, goal: Double) = if (v >= goal) "✓" else "${(v / goal * 100).roundToInt()}%"
         meters.text = "Width ${"%.1f".format(w)} m ${bar(w, 0.8)}   Tilt ${t.roundToInt()}° ${bar(t, 40.0)}   Listened ${secs.roundToInt()} s ${bar(secs, 8.0)}\n" +
-            "Sound level ${level.roundToInt()} dB" + (if (clicks > 0) "   ·   $clicks clicks heard" else "") + (trackReason?.let { "\nTracking lost: $it" } ?: "")
+            "Sound level ${level.roundToInt()} dB" + (if (clicks > 0) "   ·   $clicks clicks heard" else "") + (if (echoFirst) "   ·   first sound only: $onsets starts" else "") + (trackReason?.let { "\nTracking lost: $it" } ?: "")
         val unstable = jumps > 3 || w > 1.8 || movedFar
         live.warning = if (movedFar) "You are moving (in a vehicle?): stay in one place" else trackReason?.let { "Tracking lost: $it" }
             ?: if (unstable) "Tracking unstable: more light, move slower, aim at a still scene" else null
@@ -661,6 +674,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             runOnUiThread {
                 if (gen != locateGen) return@runOnUiThread
                 sources = srcs; model = mdl; activity = acts
+                val echoes = echoNotes(srcs)
                 result = if (r != null && srcs.isNotEmpty()) r.copy(point = srcs[0].point) else if (atEdge) null else r; st = St.RESULT
                 val atEdge = atEdge && srcs.isEmpty()
                 if (r == null) { title.text = "Not enough sound heard"; sub.text = "Make sure the sound keeps playing, then sweep again." }
@@ -674,7 +688,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 }
                 if (srcs.size > 1 && r != null) {
                     title.text = "${srcs.size} sound sources found"
-                    sub.text = srcs.mapIndexed { i, x -> "${i + 1} · ${"%.1f".format(SweepMath.norm(SweepMath.sub(x.point, r.centre)))} m · ${bandName(x.band)} · ${timeline(acts.getOrNull(i))}" }.joinToString("\n") +
+                    sub.text = srcs.mapIndexed { i, x -> "${i + 1} · ${"%.1f".format(SweepMath.norm(SweepMath.sub(x.point, r.centre)))} m · ${bandName(x.band)} · ${timeline(acts.getOrNull(i))}${echoes.getOrNull(i)?.let { " · $it" } ?: ""}" }.joinToString("\n") +
                         "\nThe strip shows when each was heard (one mark per 3 s). Map: every source, this sweep and earlier ones."
                 }
                 if (r != null && srcs.size == 1) sub.text = sub.text.toString() + "\nHeard: " + timeline(acts.getOrNull(0))
@@ -707,10 +721,10 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 val bc = benchCase
                 if (bc != null) { benchResult(bc, r, srcs); return@runOnUiThread }
                 meters.text = ""
-                val sourceLines = if (r == null) emptyList() else srcs.mapIndexed { i, x -> "source ${i + 1}: ${"%.2f".format(SweepMath.norm(SweepMath.sub(x.point, r.centre)))} m from the sweep, ${bandName(x.band)} (${(x.bandShare * 100).roundToInt()}% of its support), strength ${(x.strength * 100).roundToInt()}%, fit ${"%.2f".format(x.fit)}${if (whole.none { samePlace(it.point, x.point) }) " (found in part of the sweep)" else ""}, heard ${timeline(acts.getOrNull(i))}" } +
+                val sourceLines = if (r == null) emptyList() else srcs.mapIndexed { i, x -> "source ${i + 1}: ${"%.2f".format(SweepMath.norm(SweepMath.sub(x.point, r.centre)))} m from the sweep, ${bandName(x.band)} (${(x.bandShare * 100).roundToInt()}% of its support), strength ${(x.strength * 100).roundToInt()}%, fit ${"%.2f".format(x.fit)}${if (whole.none { samePlace(it.point, x.point) }) " (found in part of the sweep)" else ""}, heard ${timeline(acts.getOrNull(i))}${echoes.getOrNull(i)?.let { ", $it" } ?: ""}" } +
                     listOf("found over the whole sweep ${whole.size}, in parts of it ${timed.size}; remembered from earlier sweeps ${memory.size}")
                 val lv = synchronized(levels) { levels.sorted() }; val medL = if (lv.isEmpty()) Double.NaN else lv[lv.size / 2]
-                val diag = "diagnostics: coherence median ${"%.2f".format(medQ)}, 75th percentile ${"%.2f".format(p75)}, clear windows $goodWin of ${used.size}; median level ${"%.0f".format(medL)} dB${if (movedFar) "; MOVED more than 4 m" else ""}; best cone at the ends (|cos|>0.9) ${(edge * 100).roundToInt()}% of windows, broadside (|cos|<0.1) ${(mid * 100).roundToInt()}%; clicks $clicks; band ${if (bandLo <= 200.0 && bandHi in 7999.0..8001.0) "all" else "${bandLo.roundToInt()}-${bandHi.roundToInt()} Hz"}"
+                val diag = "diagnostics: coherence median ${"%.2f".format(medQ)}, 75th percentile ${"%.2f".format(p75)}, clear windows $goodWin of ${used.size}; median level ${"%.0f".format(medL)} dB${if (movedFar) "; MOVED more than 4 m" else ""}; best cone at the ends (|cos|>0.9) ${(edge * 100).roundToInt()}% of windows, broadside (|cos|<0.1) ${(mid * 100).roundToInt()}%; clicks $clicks; echoes ${if (echoFirst) "first sound only, $onsets starts" else "whole sound"}; band ${if (bandLo <= 200.0 && bandHi in 7999.0..8001.0) "all" else "${bandLo.roundToInt()}-${bandHi.roundToInt()} Hz"}"
                 val summary = { (listOf(r?.let { "SoundLoc Sweep result: ${"%.2f".format(it.distance)} m from the sweep, ±${(it.spread * 100).roundToInt()} cm, ${it.used} windows, ambiguity ${"%.2f".format(it.ambiguity)}" } ?: "SoundLoc Sweep: no result",
                     "mics: ${choice?.sourceName}, ${choice?.deviceName}; spacing ${"%.1f".format(spacing * 100)} cm, offset ${"%.1f".format(offset * 1e6)} µs",
                     "geometry: $geometry" + (r?.let { if (calibrated) "" else "; mic order from the sweep: ${if (it.flipped) "swapped" else "as listed"}, margin ${"%.2f".format(it.orderMargin)}" } ?: ""), "camera clock: ${if (frameClockIsBoot == true) "frame timestamps" else "update time"}", diag) + sourceLines + audio.activeReport).joinToString("\n") }
@@ -1049,26 +1063,26 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     /** About every 1.5 s: the mini-map rebuilt from the room the camera has found so far and, during and after a sweep,
      *  where the sound probably comes from given what has been heard so far. */
     private val miniTick: Runnable = object : Runnable { override fun run() {
-        gl.postDelayed(this, 1500)
+        gl.postDelayed(this, 700)
         val show = st == St.READY || st == St.SWEEP || st == St.RESULT || st == St.MARK
+        if (!show && mapOpen) { mapOpen = false; mapView.visibility = View.GONE }
         miniMap.visibility = if (show && miniOn && !mapOpen) View.VISIBLE else View.GONE
         miniChip.visibility = if (show && !miniOn) View.VISIBLE else View.GONE
-        if (!show || !miniOn || mapOpen || miniBusy) return
-        // big while you look around or read a result, small while you sweep (the sweep guide needs the room)
-        val big = st == St.READY || st == St.RESULT
-        if (big != bigMap) { bigMap = big; miniMap.compact = !big
-            miniMap.layoutParams = if (big) FrameLayout.LayoutParams(-1, dp(390f).toInt(), Gravity.TOP).apply { setMargins(dp(8f).toInt(), dp(290f).toInt(), dp(8f).toInt(), 0) }
-                                   else FrameLayout.LayoutParams(dp(150f).toInt(), dp(150f).toInt(), Gravity.TOP or Gravity.START).apply { setMargins(dp(8f).toInt(), dp(290f).toInt(), 0, 0) } }
+        if (!show || miniBusy) return
         val F = mapFrame() ?: return
         val cam = camSnap ?: return
         val centre = doubleArrayOf(cam[0], cam[1], cam[2])
         val srcs = if (st == St.RESULT) sources else emptyList()
+        val full = mapOpen; val small = miniOn && !mapOpen
+        val layer = camLayer && (st == St.READY || st == St.SWEEP)
         miniBusy = true
         thread {
             try {
                 liveUpdate(cam)
-                val d = mapData(centre, F, null, srcs, liveNote, n = if (big) 40 else 24, rh = if (big) 4.0 else 3.0)
-                runOnUiThread { miniMap.data = d }
+                if (small) { val d = mapData(centre, F, null, srcs, liveNote, n = 24, rh = 3.0); runOnUiThread { miniMap.data = d } }
+                if (full) { val d = mapData(centre, F, null, srcs, liveNote, n = 40, rh = 4.0); runOnUiThread { if (mapOpen) mapView.data = d } }
+                val cl = if (layer) liveCameraLayer() else null
+                runOnUiThread { if (layer && (st == St.READY || st == St.SWEEP)) { if (cl != null) { heat.set(cl, heatCols, heatRows); heat.visibility = View.VISIBLE } else heat.visibility = View.GONE } }
             } finally { miniBusy = false }
         }
     } }
@@ -1076,17 +1090,17 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     /** Live map: fit the last ~14 s of windows on the grid around you and fold it into the moving average
      *  (each update weighs 25%, so the map follows a sound within a few seconds and forgets one that stops). */
     private fun liveUpdate(cam: DoubleArray) {
-        val m = synchronized(liveMeas) { ArrayList(liveMeas.takeLast(160)) }
+        val m = synchronized(liveMeas) { ArrayList(liveMeas.takeLast(120)) }
         if (m.size < 40) { liveNote = "listening… ${m.size * 100 / 40}%"; return }
         val o0 = liveOrigin
-        if (o0 == null || Math.hypot(cam[0] - o0[0], cam[2] - o0[2]) > LN * LC * 0.35) synchronized(liveLock) { liveOrigin = cam.copyOf(); liveGrid = FloatArray(LN * LN) }
+        if (o0 == null || Math.hypot(cam[0] - o0[0], cam[2] - o0[2]) > LN * LC * 0.35) synchronized(liveLock) { liveOrigin = cam.copyOf(); liveGrid = FloatArray(LH.size * LN * LN) }
         val o = liveOrigin!!
         val mdl = if (calibrated || orderDecided) SweepMath.Model(m, spacing) else SweepMath.liveModel(m, spacing, false, cam)
-        val v = FloatArray(LN * LN); val hs = doubleArrayOf(-1.2, -0.6, 0.0, 0.4)
-        for (j in 0 until LN) for (i in 0 until LN) {
-            val x = o[0] + (i - LN / 2 + 0.5) * LC; val z = o[2] + (j - LN / 2 + 0.5) * LC; var best = 0.0
-            for (dy in hs) best = max(best, mdl.at(doubleArrayOf(x, cam[1] + dy, z)))
-            v[j * LN + i] = best.toFloat()
+        // four heights around where the map started, one grid row per core
+        val v = FloatArray(LH.size * LN * LN)
+        java.util.stream.IntStream.range(0, LN).parallel().forEach { j ->
+            for (i in 0 until LN) { val x = o[0] + (i - LN / 2 + 0.5) * LC; val z = o[2] + (j - LN / 2 + 0.5) * LC
+                for (h in LH.indices) v[(h * LN + j) * LN + i] = mdl.at(doubleArrayOf(x, o[1] + LH[h], z)).toFloat() }
         }
         val top = v.maxOrNull() ?: 0f
         contrast(v, top.toDouble())     // nothing lights up unless something fits (MIN_FIT)
@@ -1096,12 +1110,15 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         val moved = Math.hypot(hi0 - lo0, hi2 - lo2)
         val peaks = ArrayList<Pair<Float, DoubleArray>>()
         synchronized(liveLock) {
-            for (k in v.indices) liveGrid[k] = 0.75f * liveGrid[k] + 0.25f * v[k]
+            if (liveGrid.size != v.size) liveGrid = FloatArray(v.size)
+            for (k in v.indices) liveGrid[k] = 0.65f * liveGrid[k] + 0.35f * v[k]
+            fun col(j: Int, i: Int): Float { var b = 0f; for (h in LH.indices) b = max(b, liveGrid[(h * LN + j) * LN + i]); return b }
             for (j in 1 until LN - 1) for (i in 1 until LN - 1) {
-                val c = liveGrid[j * LN + i]; if (c < 0.5f) continue
+                val c = col(j, i); if (c < 0.5f) continue
                 var isMax = true
-                for (dj in -1..1) for (di in -1..1) if ((di != 0 || dj != 0) && liveGrid[(j + dj) * LN + i + di] > c) isMax = false
-                if (isMax) peaks.add(Pair(c, doubleArrayOf(o[0] + (i - LN / 2 + 0.5) * LC, cam[1], o[2] + (j - LN / 2 + 0.5) * LC)))
+                for (dj in -1..1) for (di in -1..1) if ((di != 0 || dj != 0) && col(j + dj, i + di) > c) isMax = false
+                val hb = LH.indices.maxByOrNull { liveGrid[(it * LN + j) * LN + i] }!!
+                if (isMax) peaks.add(Pair(c, doubleArrayOf(o[0] + (i - LN / 2 + 0.5) * LC, o[1] + LH[hb], o[2] + (j - LN / 2 + 0.5) * LC)))
             }
         }
         livePeaks = peaks.sortedByDescending { it.first }.take(3).map { it.second }
@@ -1113,11 +1130,80 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         }
     }
 
+    private val LH = doubleArrayOf(-1.2, -0.6, 0.0, 0.4)
+
+    /** Live probability on the floor plan: the best of the four heights. */
     private fun liveAt(x: Double, z: Double): Float {
         val o = liveOrigin ?: return 0f
         val i = floor((x - o[0]) / LC + LN / 2).toInt(); val j = floor((z - o[2]) / LC + LN / 2).toInt()
         if (i !in 0 until LN || j !in 0 until LN) return 0f
-        return synchronized(liveLock) { if (liveGrid.size == LN * LN) liveGrid[j * LN + i] else 0f }
+        return synchronized(liveLock) { if (liveGrid.size != LH.size * LN * LN) 0f else LH.indices.maxOf { liveGrid[(it * LN + j) * LN + i] } }
+    }
+
+    /** Live probability at a point in space (nearest height), for the camera layer. */
+    private fun liveAt3(x: Double, y: Double, z: Double): Float {
+        val o = liveOrigin ?: return 0f
+        val dy = y - o[1]; if (dy < LH.first() - 0.3 || dy > LH.last() + 0.3) return 0f
+        val h = LH.indices.minByOrNull { abs(LH[it] - dy) }!!
+        val i = floor((x - o[0]) / LC + LN / 2).toInt(); val j = floor((z - o[2]) / LC + LN / 2).toInt()
+        if (i !in 0 until LN || j !in 0 until LN) return 0f
+        return synchronized(liveLock) { if (liveGrid.size != LH.size * LN * LN) 0f else liveGrid[(h * LN + j) * LN + i] }
+    }
+
+    /** The live probability along each line of sight of the camera image. */
+    private fun liveCameraLayer(): FloatArray? {
+        val vp = vpSnap ?: return null; val cam = camSnap ?: return null
+        val inv = FloatArray(16); Matrix.invertM(inv, 0, vp, 0)
+        val dists = doubleArrayOf(0.3, 0.5, 0.75, 1.0, 1.4, 1.9, 2.5, 3.3, 4.3)
+        val v = FloatArray(heatCols * heatRows); var any = false
+        for (j in 0 until heatRows) for (i in 0 until heatCols) {
+            val nx = -1f + (i + 0.5f) * 2f / heatCols; val ny = 1f - (j + 0.5f) * 2f / heatRows
+            val far = FloatArray(4); Matrix.multiplyMV(far, 0, inv, 0, floatArrayOf(nx, ny, 1f, 1f), 0)
+            val dir = SweepMath.unit(doubleArrayOf(far[0] / far[3] - cam[0], far[1] / far[3] - cam[1], far[2] / far[3] - cam[2]))
+            var best = 0f; for (d in dists) best = max(best, liveAt3(cam[0] + dir[0] * d, cam[1] + dir[1] * d, cam[2] + dir[2] * d))
+            v[j * heatCols + i] = best; if (best >= 0.4f) any = true
+        }
+        return if (any) v else null
+    }
+
+    private fun settings() {
+        val items = arrayOf(
+            "Echoes: " + if (echoFirst) "first sound only ✓ (tap for whole sound)" else "whole sound ✓ (tap for first sound only)",
+            "Probability layer on the camera: " + if (camLayer) "on ✓" else "off",
+            "Measure the mics again")
+        android.app.AlertDialog.Builder(this).setTitle("Settings").setItems(items) { _, w ->
+            val p = getSharedPreferences("sweep", MODE_PRIVATE).edit()
+            when (w) {
+                0 -> { echoFirst = !echoFirst; p.putBoolean("echoFirst", echoFirst).apply(); synchronized(liveMeas) { liveMeas.clear() }
+                    android.app.AlertDialog.Builder(this).setTitle(if (echoFirst) "First sound only" else "Whole sound")
+                        .setMessage(if (echoFirst) "Only the first 10 ms of each sound count: it comes straight from the source, before echoes off walls and furniture. Best for knocks, drips, clicks, crackles, voices, and for a source hidden behind something (simulated: 43% → 96% right). A steady sound (fan, hum, hiss) has no starts: use Whole sound for it."
+                                    else "Every window counts. Best for steady sounds: fans, hums, hisses, running water.")
+                        .setPositiveButton("OK", null).show() }
+                1 -> { camLayer = !camLayer; p.putBoolean("camLayer", camLayer).apply(); if (!camLayer && st != St.RESULT) heat.visibility = View.GONE }
+                2 -> show(St.CAL)
+            }
+        }.show()
+    }
+
+    /** Sources that are mirror images of a stronger one across the floor or a wall the camera found: probably echoes. */
+    private fun echoNotes(srcs: List<SweepMath.Source>): List<String?> {
+        val planes = ArrayList<Triple<DoubleArray, DoubleArray, String>>()
+        val pl = planesSnap
+        val floorY = pl.filter { !it.first && it.second.size > 2 }.minOfOrNull { q -> q.second.sumOf { it[1] } / q.second.size }
+        if (floorY != null) planes.add(Triple(doubleArrayOf(0.0, floorY, 0.0), doubleArrayOf(0.0, 1.0, 0.0), "the floor"))
+        for ((vert, pts) in pl) if (vert && pts.size > 1) {
+            var a = pts[0]; var b = pts[0]; var best = -1.0
+            for (x in pts) for (y in pts) { val d = Math.hypot(x[0] - y[0], x[2] - y[2]); if (d > best) { best = d; a = x; b = y } }
+            if (best < 0.4) continue
+            val dx = (b[0] - a[0]) / best; val dz = (b[2] - a[2]) / best
+            planes.add(Triple(a, doubleArrayOf(-dz, 0.0, dx), "a wall"))
+        }
+        return srcs.mapIndexed { i, x ->
+            var note: String? = null
+            for (j in 0 until i) for ((p0, nrm, name) in planes) if (note == null && SweepMath.norm(SweepMath.sub(SweepMath.mirror(srcs[j].point, p0, nrm), x.point)) < 0.5)
+                note = "probably an echo of ${j + 1} off $name"
+            note
+        }
     }
 
     /** Share, raw data, sweep more and the full reset. */

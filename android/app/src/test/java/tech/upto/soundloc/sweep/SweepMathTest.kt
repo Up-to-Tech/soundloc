@@ -230,6 +230,50 @@ class SweepMathTest {
         assertTrue(s < 0.5)
     }
 
+    @Test fun firstSoundOnlyBeatsReverberation() = reverb(1.0, listOf(512, 1024, 2048), "open view", mustWin = false)
+
+    @Test fun firstSoundOnlyFindsAHiddenSource() = reverb(0.35, listOf(256, 512, 1024), "hidden (direct 0.35)", mustWin = true)
+
+    private fun reverb(direct: Double, lens: List<Int>, label: String, mustWin: Boolean) {
+        // a 4 x 5 x 2.6 m room: short sounds (20 ms bursts) 2 m away, its six first echoes (walls, floor, ceiling, gain 0.75)
+        // and a late reverberant tail as loud as the direct sound, different at each mic
+        seed = 909L
+        val fs = 48000.0; val n = 4096; val sp = 0.15
+        val room = doubleArrayOf(4.0, 2.6, 5.0); val srcPos = doubleArrayOf(3.2, 0.9, 3.8)
+        val images = ArrayList<Pair<DoubleArray, Double>>(); images.add(srcPos to direct)
+        for (k in 0..2) { val a = srcPos.copyOf(); a[k] = -srcPos[k]; images.add(a to 0.75); val b = srcPos.copyOf(); b[k] = 2 * room[k] - srcPos[k]; images.add(b to 0.75) }
+        var okFull = 0; val okOn = IntArray(lens.size); var seen = 0; val trials = 100
+        repeat(trials) { t ->
+            val mid = doubleArrayOf(1.6 + 0.4 * sin(t * 0.3), 1.2 + 0.2 * cos(t * 0.7), 2.0 + 0.2 * sin(t * 0.5))
+            val ax = V.unit(doubleArrayOf(cos(t * 0.9), 0.4 * sin(t * 0.4), sin(t * 0.9)))
+            val mics = listOf(V.sub(mid, V.scl(ax, sp / 2)), V.add(mid, V.scl(ax, sp / 2)))
+            val burst = DoubleArray(960) { g() * sin(PI * it / 960) }
+            val start = 600 + (rnd() * 1500).toInt()
+            val x = Array(2) { DoubleArray(n) { g() * 0.01 } }
+            val dDirect = V.norm(V.sub(srcPos, mid))
+            for (k in 0..1) {
+                for ((p, gain) in images) { val d = V.norm(V.sub(p, mics[k])); val lag = (d / V.C * fs).roundToInt()
+                    for (i in burst.indices) { val q = start + lag + i; if (q in 0 until n) x[k][q] += gain * burst[i] / d } }
+                // late tail from 10 ms after the direct sound, decaying with T60 = 0.5 s, same energy as the direct sound
+                val t0 = start + (dDirect / V.C * fs).roundToInt() + 480
+                var e = 0.0; val tail = DoubleArray(n) { i -> if (i < t0) 0.0 else g() * exp(-6.9 * (i - t0) / (0.5 * fs)) }
+                for (v in tail) e += v * v
+                val de = burst.sumOf { it * it } / (dDirect * dDirect); val gn = sqrt(de / e)   // tail as loud as an unblocked direct sound
+                for (i in 0 until n) x[k][i] += tail[i] * gn
+            }
+            val truth = (V.norm(V.sub(srcPos, mics[0])) - V.norm(V.sub(srcPos, mics[1]))) / sp
+            val full = V.windowCandidates(x[0], x[1], fs, sp, 0.0, k = 1)
+            if (full.isNotEmpty() && abs(full[0].cos - truth) < 0.1) okFull++
+            for ((li, L) in lens.withIndex()) {
+                val seg = V.onsetSegment(x[0], x[1], 0.0002, L)
+                if (seg != null) { if (li == 0) seen++; val c = V.windowCandidates(seg.first, seg.second, fs, sp, 0.0, k = 1); if (c.isNotEmpty() && abs(c[0].cos - truth) < 0.1) okOn[li]++ }
+            }
+        }
+        println("reverberant room, $label: right direction, whole window %d of %d; first sound only: %s (onsets found %d)".format(okFull, trials,
+            lens.indices.joinToString { "%d samples %d".format(lens[it], okOn[it]) }, seen))
+        assertTrue(seen > trials * 0.9 && (if (mustWin) okOn.max() > okFull + trials / 10 else okOn[1] >= okFull - trials / 20))
+    }
+
     @Test fun swappingKeepsBandsAndTimes() {
         val m = SweepMath.Meas(doubleArrayOf(0.0, 0.0, 0.0), doubleArrayOf(0.0, 1.0, 0.0), listOf(SweepMath.Cand(0.3, 1.0, 2)), 0.5, 12.5)
         val s = V.swapped(listOf(m))[0]

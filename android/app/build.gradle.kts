@@ -10,8 +10,8 @@ android {
         applicationId = "tech.upto.soundloc.sweep"
         minSdk = 28
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.14"
+        versionCode = 17
+        versionName = "0.15"
     }
     // A test key kept in the repo (not secret), so every build installs over the previous one.
     signingConfigs {

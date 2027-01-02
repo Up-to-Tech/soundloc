@@ -25,6 +25,26 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.15: faster live map, probability on the camera, echo handling
+
+- **Faster live map**: updated every 0.7 s (was 1.5 s) from the last ~10 s (was ~14 s), one grid row
+  per core, and each update weighs 35 % (was 25 %), so a new sound shows sooner and a stopped one
+  fades sooner. The grid keeps its four heights, so the probability is known in space, not only on
+  the floor plan.
+- **Small map, full page on tap**: the corner map stays small; tapping it opens the full map, which
+  now stays live too (tap again to close, hold to forget earlier sweeps).
+- **Probability layer on the camera**: each cell of the camera image follows its line of sight from
+  30 cm to 4.3 m and shows the best live probability along it, so the red lands on the source in the
+  image. Settings → Probability layer on the camera.
+- **Echoes: first sound only** (Settings): only the first 10.7 ms of each sound count (onset found
+  where the energy of 1/16-window blocks rises 4×), before echoes off walls and furniture. Simulated
+  4 × 5 × 2.6 m room, six first echoes at 0.75 and a late tail as loud as the direct sound: with the
+  source in view 100/100 right either way; with the source hidden (direct 0.35) the whole window is
+  right 43/100, the first sound only 96/100. Steady sounds have no starts: keep Whole sound for them.
+- **Echo marks**: after Locate, a source that is the mirror image of a stronger one across the floor
+  or a wall the camera found (within 50 cm) is marked "probably an echo of 1 off the floor / a wall".
+- Finger snaps and the automatic measurement moved to Settings → Measure the mics again.
+
 ### Version 0.14: live sound map; copied channels rejected; a room that looks like a room
 
 From the first raw-data zip (0.13.1, S26 Ultra): the source in use, "mic" with the back mic at
