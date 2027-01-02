@@ -110,6 +110,8 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
     private lateinit var live: LiveSweepView
     private lateinit var mapView: MapView
     private lateinit var miniMap: MapView
+    private lateinit var srcView: SourcesView
+    @Volatile private var cards: List<SourcesView.Card> = emptyList()
     private lateinit var miniChip: Button
     private var miniOn = false
     @Volatile private var miniBusy = false
@@ -175,6 +177,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         live = LiveSweepView(this).apply { visibility = View.GONE }
         root.addView(live, FrameLayout.LayoutParams(dp(330f).toInt(), dp(187f).toInt(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { setMargins(0, 0, 0, dp(250f).toInt()) })
         heat = HeatView(this).apply { visibility = View.GONE }
+        srcView = SourcesView(this).apply { visibility = View.GONE; setOnClickListener { visibility = View.GONE } }
         mapView = MapView(this).apply { visibility = View.GONE
             setOnClickListener { mapOpen = false; visibility = View.GONE }
             setOnLongClickListener { forget(); true } }
@@ -185,6 +188,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         miniChip = button(false).apply { text = "Mini-map"; textSize = 14f; visibility = View.GONE; setOnClickListener { setMini(true) } }
         root.addView(heat, FrameLayout.LayoutParams(-1, -1))
         root.addView(mapView, FrameLayout.LayoutParams(-1, -1).apply { setMargins(0, dp(150f).toInt(), 0, dp(150f).toInt()) })
+        root.addView(srcView, FrameLayout.LayoutParams(-1, -1).apply { setMargins(0, 0, 0, dp(150f).toInt()) })
         root.addView(miniMap, FrameLayout.LayoutParams(dp(165f).toInt(), dp(165f).toInt(), Gravity.TOP or Gravity.START).apply { setMargins(dp(8f).toInt(), dp(290f).toInt(), 0, 0) })
         root.addView(miniChip, FrameLayout.LayoutParams(-2, dp(44f).toInt(), Gravity.TOP or Gravity.START).apply { setMargins(dp(8f).toInt(), dp(290f).toInt(), 0, 0) })
         gl.post(miniTick)
@@ -269,7 +273,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         audio.snapping = s == St.CAL
         audio.sweeping = s == St.SWEEP
         audio.live = s == St.READY || s == St.SWEEP || s == St.RESULT
-        if (s != St.RESULT) { marker.visibility = View.GONE; others.forEach { it.visibility = View.GONE }; heat.visibility = View.GONE; mapView.visibility = View.GONE; mapOpen = false }
+        if (s != St.RESULT) { marker.visibility = View.GONE; others.forEach { it.visibility = View.GONE }; heat.visibility = View.GONE; mapView.visibility = View.GONE; mapOpen = false; srcView.visibility = View.GONE }
         when (s) {
             St.PERMS -> { title.text = appVersion(); sub.text = "Finds a steady sound (a hum, a whine, a fan, a beeper) while you wave the phone. It needs the camera and the microphone."
                 meters.text = ""; buttons("Allow camera and microphone" to { askPerms() }) }
@@ -582,7 +586,9 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         synchronized(liveMeas) { liveMeas.add(SweepMath.Meas(p.pos, p.axis, cands, q)); if (liveMeas.size > 400) liveMeas.subList(0, 100).clear() }
         if (!audio.sweeping) return
         if (sweepT0 == 0L) sweepT0 = centreNanos
-        synchronized(meas) { meas.add(SweepMath.Meas(p.pos, p.axis, cands, q, (centreNanos - sweepT0) / 1e9)) }
+        // what this window sounds like (the whole window, whatever the echo setting), for the sources' signatures
+        val sig = Signature.window(x0, x1, fs)
+        synchronized(meas) { meas.add(SweepMath.Meas(p.pos, p.axis, cands, q, (centreNanos - sweepT0) / 1e9, sig)) }
     }
 
     // ------------------------------------------------------------------ sweep
@@ -664,6 +670,14 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             val srcs = (whole + timed.map { it.src }.filter { t -> whole.none { samePlace(it.point, t.point) } }).take(5).let { l ->
                 val top = l.maxOfOrNull { it.fit } ?: 1.0; l.map { it.copy(strength = it.fit / top) } }
             val acts = srcs.map { SweepMath.activity(used, it.point, spacing) }
+            // what each source sounds like: the windows that fit it and no other, against the windows that fit none
+            // band by band: sources playing at once share windows, rarely bands (simulated hiss + rumble: each gets its own)
+            val masks = Signature.attributeBands(used, srcs.map { it.point }, spacing)
+            val mainsHz = Signature.mainsFor(java.util.Locale.getDefault().country)
+            val sigs = srcs.indices.map { j ->
+                val share = acts.getOrNull(j)?.let { a -> if (a.isEmpty()) 1.0 else a.count { it }.toDouble() / a.size } ?: 1.0
+                Signature.buildFor(j, used, masks, share)?.let { Pair(it, Signature.classify(it, mainsHz)) }
+            }
             val mdl = if (r != null) SweepMath.Model(used, spacing) else null
             // diagnostics: are the channel timings physical?  Coherence and where the best cones fall
             val qs = used.map { it.q }.sorted(); val medQ = if (qs.isEmpty()) 0.0 else qs[qs.size / 2]
@@ -675,6 +689,14 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 if (gen != locateGen) return@runOnUiThread
                 sources = srcs; model = mdl; activity = acts
                 val echoes = echoNotes(srcs)
+                val camNow = camSnap; val fwdNow = camFwdSnap
+                val floorY = planesSnap.filter { !it.first && it.second.size > 2 }.minOfOrNull { q -> q.second.sumOf { it[1] } / q.second.size }
+                fun whereOf(x: SweepMath.Source) = if (camNow != null && fwdNow != null) Signature.whereText(x.point, camNow, fwdNow, floorY)
+                    else "%.1f m from the sweep".format(SweepMath.norm(SweepMath.sub(x.point, r?.centre ?: x.point)))
+                fun whatOf(i: Int) = sigs.getOrNull(i)?.second?.label ?: bandName(srcs[i].band)
+                cards = srcs.mapIndexed { i, x -> val sw = sigs.getOrNull(i)
+                    SourcesView.Card(i + 1, x.band, sw?.second?.label ?: "not enough of its own sound to tell", sw?.second?.confidence ?: 0.0,
+                        sw?.second?.examples ?: "", whereOf(x), sw?.second?.facts ?: bandName(x.band), sw?.first?.excess, acts.getOrNull(i) ?: emptyList(), echoes.getOrNull(i)) }
                 result = if (r != null && srcs.isNotEmpty()) r.copy(point = srcs[0].point) else if (atEdge) null else r; st = St.RESULT
                 val atEdge = atEdge && srcs.isEmpty()
                 if (r == null) { title.text = "Not enough sound heard"; sub.text = "Make sure the sound keeps playing, then sweep again." }
@@ -688,10 +710,10 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 }
                 if (srcs.size > 1 && r != null) {
                     title.text = "${srcs.size} sound sources found"
-                    sub.text = srcs.mapIndexed { i, x -> "${i + 1} · ${"%.1f".format(SweepMath.norm(SweepMath.sub(x.point, r.centre)))} m · ${bandName(x.band)} · ${timeline(acts.getOrNull(i))}${echoes.getOrNull(i)?.let { " · $it" } ?: ""}" }.joinToString("\n") +
+                    sub.text = srcs.mapIndexed { i, x -> "${i + 1} · ${whatOf(i)} · ${whereOf(x)} · ${timeline(acts.getOrNull(i))}${echoes.getOrNull(i)?.let { " · $it" } ?: ""}" }.joinToString("\n") +
                         "\nThe strip shows when each was heard (one mark per 3 s). Map: every source, this sweep and earlier ones."
                 }
-                if (r != null && srcs.size == 1) sub.text = sub.text.toString() + "\nHeard: " + timeline(acts.getOrNull(0))
+                if (r != null && srcs.size == 1) sub.text = sub.text.toString() + "\nSounds like: ${whatOf(0)} · ${whereOf(srcs[0])}\nHeard: " + timeline(acts.getOrNull(0))
                 if (r != null && srcs.isEmpty() && atEdge) {
                     title.text = "Direction only, no exact spot"
                     sub.text = "The sweep narrows the sound down to a line, not a spot: the red band on the mini-map (one side of you or the other). Walk a few steps along it and sweep again, wider and with more tilt; or pick a higher band in the strip if the sound has one (a hum under 700 Hz is hard)."
@@ -721,7 +743,8 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 val bc = benchCase
                 if (bc != null) { benchResult(bc, r, srcs); return@runOnUiThread }
                 meters.text = ""
-                val sourceLines = if (r == null) emptyList() else srcs.mapIndexed { i, x -> "source ${i + 1}: ${"%.2f".format(SweepMath.norm(SweepMath.sub(x.point, r.centre)))} m from the sweep, ${bandName(x.band)} (${(x.bandShare * 100).roundToInt()}% of its support), strength ${(x.strength * 100).roundToInt()}%, fit ${"%.2f".format(x.fit)}${if (whole.none { samePlace(it.point, x.point) }) " (found in part of the sweep)" else ""}, heard ${timeline(acts.getOrNull(i))}${echoes.getOrNull(i)?.let { ", $it" } ?: ""}" } +
+                val sourceLines = if (r == null) emptyList() else srcs.mapIndexed { i, x -> "source ${i + 1}: ${"%.2f".format(SweepMath.norm(SweepMath.sub(x.point, r.centre)))} m from the sweep, ${bandName(x.band)} (${(x.bandShare * 100).roundToInt()}% of its support), strength ${(x.strength * 100).roundToInt()}%, fit ${"%.2f".format(x.fit)}${if (whole.none { samePlace(it.point, x.point) }) " (found in part of the sweep)" else ""}, heard ${timeline(acts.getOrNull(i))}${echoes.getOrNull(i)?.let { ", $it" } ?: ""}" +
+                    (sigs.getOrNull(i)?.let { (sg, w) -> "\n    sounds like: ${w.label} (${(w.confidence * 100).roundToInt()}%; ${w.facts}; ${sg.windows} windows of its own); where: ${whereOf(x)}" } ?: "\n    not enough of its own sound to tell what it is") } +
                     listOf("found over the whole sweep ${whole.size}, in parts of it ${timed.size}; remembered from earlier sweeps ${memory.size}")
                 val lv = synchronized(levels) { levels.sorted() }; val medL = if (lv.isEmpty()) Double.NaN else lv[lv.size / 2]
                 val diag = "diagnostics: coherence median ${"%.2f".format(medQ)}, 75th percentile ${"%.2f".format(p75)}, clear windows $goodWin of ${used.size}; median level ${"%.0f".format(medL)} dB${if (movedFar) "; MOVED more than 4 m" else ""}; best cone at the ends (|cos|>0.9) ${(edge * 100).roundToInt()}% of windows, broadside (|cos|<0.1) ${(mid * 100).roundToInt()}%; clicks $clicks; echoes ${if (echoFirst) "first sound only, $onsets starts" else "whole sound"}; band ${if (bandLo <= 200.0 && bandHi in 7999.0..8001.0) "all" else "${bandLo.roundToInt()}-${bandHi.roundToInt()} Hz"}"
@@ -732,7 +755,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
                 val moreMenu = { moreMenu(summary, { exportRun(null, r, srcs) }, more) }
                 if (copied) buttons("Switch mic source" to { nextSource(); show(St.READY) }, "More…" to moreMenu)
                 else if (r == null || result == null) buttons("New sweep" to { newSweep() }, "Map" to { toggleMap(r) }, "Sweep more" to more, "More…" to moreMenu)
-                else buttons("Follow" to { startFollow() }, "Map" to { toggleMap(r) }, "New sweep" to { newSweep() }, "More…" to moreMenu)
+                else buttons("Follow" to { startFollow() }, "Sources" to { srcView.cards = cards; srcView.visibility = View.VISIBLE }, "New sweep" to { newSweep() }, "More…" to moreMenu)
             }
         }
     }
@@ -1208,9 +1231,9 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
 
     /** Share, raw data, sweep more and the full reset. */
     private fun moreMenu(summary: () -> String, save: () -> Unit, more: () -> Unit) {
-        val items = arrayOf("Share the result", "Save raw data", "Sweep more (add to this sweep)", "Reset everything (forget earlier sweeps too)")
+        val items = arrayOf("Share the result", "Save raw data", "Sweep more (add to this sweep)", "Full map", "Reset everything (forget earlier sweeps too)")
         android.app.AlertDialog.Builder(this).setItems(items) { _, w ->
-            when (w) { 0 -> share(summary()); 1 -> save(); 2 -> more(); 3 -> { forget(); synchronized(liveLock) { liveGrid = FloatArray(0); liveOrigin = null }; livePeaks = emptyList(); synchronized(liveMeas) { liveMeas.clear() }; newSweep() } }
+            when (w) { 0 -> share(summary()); 1 -> save(); 2 -> more(); 3 -> { mapOpen = true; mapView.visibility = View.VISIBLE }; 4 -> { forget(); synchronized(liveLock) { liveGrid = FloatArray(0); liveOrigin = null }; livePeaks = emptyList(); synchronized(liveMeas) { liveMeas.clear() }; newSweep() } }
         }.show()
     }
 

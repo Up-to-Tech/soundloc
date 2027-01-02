@@ -38,7 +38,7 @@ class SweepMathTest {
 
     /** Simulate windows; the measurements use [useAxis] (default: the true axis). */
     private fun sweep(srcs: List<Src>, pairDevice: DoubleArray = doubleArrayOf(0.0, 0.15, 0.0), N: Int = 120,
-                      lo: Double = 200.0, hi: Double = 8000.0, flipAxis: Boolean = false, bands: Boolean = false): List<SweepMath.Meas> {
+                      lo: Double = 200.0, hi: Double = 8000.0, flipAxis: Boolean = false, bands: Boolean = false, sig: Boolean = false): List<SweepMath.Meas> {
         val fs = 48000.0; val n = 4096; val sp = V.norm(pairDevice); val P = path(N, pairDevice)
         val out = ArrayList<SweepMath.Meas>()
         for (i in 0 until N) {
@@ -67,7 +67,7 @@ class SweepMathTest {
                              else Pair(V.windowCandidates(x0, x1, fs, sp, 0.0, lo = lo, hi = hi), V.lastQuality)
             val pn = V.add(mid, doubleArrayOf(g() * 0.01, g() * 0.01, g() * 0.01))
             val an = V.unit(V.add(if (flipAxis) V.scl(a, -1.0) else a, V.scl(doubleArrayOf(g(), g(), g()), PI / 180)))
-            out.add(SweepMath.Meas(pn, an, cands, q))
+            out.add(SweepMath.Meas(pn, an, cands, q, i * 4096 / fs, if (sig) Signature.window(x0, x1, fs) else null))
         }
         return out
     }
@@ -272,6 +272,22 @@ class SweepMathTest {
         println("reverberant room, $label: right direction, whole window %d of %d; first sound only: %s (onsets found %d)".format(okFull, trials,
             lens.indices.joinToString { "%d samples %d".format(lens[it], okOn[it]) }, seen))
         assertTrue(seen > trials * 0.9 && (if (mustWin) okOn.max() > okFull + trials / 10 else okOn[1] >= okFull - trials / 20))
+    }
+
+    @Test fun twoSourcesAtOnceEachGetTheirOwnSignature() {
+        // a hiss (leak, 5-12 kHz) at A and a rumble (200-700 Hz) at B, both all the time: every window holds both
+        seed = 2024L
+        val A = doubleArrayOf(0.35, 1.0, -1.6); val B = doubleArrayOf(-1.0, 0.4, -1.2)
+        val meas = sweep(listOf(Src(A, 5000.0, 12000.0, 1.0), Src(B, 200.0, 700.0, 1.5)), bands = true, sig = true)
+        val srcs = V.findSources(meas, 0.15)
+        val masks = Signature.attributeBands(meas, srcs.map { it.point }, 0.15)
+        val labels = srcs.indices.map { j -> Signature.buildFor(j, meas, masks, 1.0)?.let { Signature.classify(it) } }
+        for ((j, x) in srcs.withIndex()) println("two at once: source ${j + 1} %.2f m from A, %.2f m from B: %s, %s".format(V.norm(V.sub(x.point, A)), V.norm(V.sub(x.point, B)),
+            labels[j]?.label ?: "-", labels[j]?.facts ?: ""))
+        val nearA = srcs.indexOfFirst { V.norm(V.sub(it.point, A)) < 0.3 }; val nearB = srcs.indexOfFirst { V.norm(V.sub(it.point, B)) < 0.3 }
+        assertTrue("both found", nearA >= 0 && nearB >= 0)
+        assertTrue("A is a hiss", labels[nearA]?.label == "hiss")
+        assertTrue("B is a rumble", labels[nearB]?.label == "rumble")
     }
 
     @Test fun swappingKeepsBandsAndTimes() {

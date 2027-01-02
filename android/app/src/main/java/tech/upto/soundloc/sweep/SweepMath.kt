@@ -14,7 +14,7 @@ object SweepMath {
     data class Cand(val cos: Double, val w: Double, val band: Int = -1)
     /** One measurement: where the mics were, the channel-0 -> channel-1 axis, the candidate cosines, and a quality 0..1. */
     /** One window or click: mic midpoint, mic axis, candidate cosines, coherence, and time in seconds (for sounds that come and go). */
-    data class Meas(val pos: DoubleArray, val axis: DoubleArray, val cands: List<Cand>, val q: Double = 1.0, val t: Double = 0.0)
+    data class Meas(val pos: DoubleArray, val axis: DoubleArray, val cands: List<Cand>, val q: Double = 1.0, val t: Double = 0.0, val f: Signature.Win? = null)
     data class Result(val point: DoubleArray, val distance: Double, val spread: Double,
                       val ambiguity: Double, val used: Int, val centre: DoubleArray, val score: Double = 0.0,
                       val flipped: Boolean = false, val orderMargin: Double = 0.0)
@@ -229,7 +229,7 @@ object SweepMath {
     }
 
     /** The same measurements with the two mics swapped: every cosine changes sign. */
-    fun swapped(meas: List<Meas>) = meas.map { m -> Meas(m.pos, m.axis, m.cands.map { Cand(-it.cos, it.w, it.band) }, m.q, m.t) }
+    fun swapped(meas: List<Meas>) = meas.map { m -> Meas(m.pos, m.axis, m.cands.map { Cand(-it.cos, it.w, it.band) }, m.q, m.t, m.f) }
 
     /** Solve with both mic orders and keep the one that fits the sweep better (no calibration needed).
      *  orderMargin: how much better, 0..1; under ~0.1 the order is unclear. */
@@ -333,6 +333,11 @@ object SweepMath {
         }
         seedFrom({ M.at(it, M.sigma * 2) }, 6)
         for (b in BANDS.indices) seedFrom({ M.inBand(it, b, M.sigma * 2) }, 3)
+        // a quieter source can still own its band: a low rumble under a loud hiss explains most of the low band
+        // (low bands weigh 0.35, so over all bands it can never reach 40 % of the hiss)
+        // ... but only in a band no stronger source already explains (else it is that source's ghost)
+        fun strongInBand(x: DoubleArray, stronger: List<DoubleArray>) = BANDS.indices.any { b ->
+            M.inBand(x, b) / BAND_WEIGHT[b] >= 0.6 && stronger.none { k -> M.inBand(k, b) / BAND_WEIGHT[b] >= 0.3 } }
         val found = ArrayList<Pair<Double, DoubleArray>>()
         for (s0 in seeds) {
             val r = nelderMead({ if (norm(sub(it, M.centre)) > rMax) 0.0 else -M.at(it) }, s0, 0.05, 500)
@@ -347,13 +352,14 @@ object SweepMath {
         for (f in found) {
             if (kept.any { same(it.second, f.second) }) continue
             // a further source must explain windows of its own, not the stronger sources' cones crossing again
-            if (kept.isNotEmpty()) { val own = M.atExcluding(f.second, kept.map { it.second }); if (own < max(minFit, 0.4 * kept[0].first)) continue }
+            if (kept.isNotEmpty()) { val own = M.atExcluding(f.second, kept.map { it.second }); if (own < max(minFit, 0.4 * kept[0].first) && !strongInBand(f.second, kept.map { it.second })) continue }
             kept.add(f)
         }
         found.clear(); found.addAll(kept)
         val best = found.firstOrNull()?.first ?: return emptyList()
+        val strong = found.mapIndexed { i, f -> strongInBand(f.second, found.take(i).map { it.second }) }
         // a point at the edge of the search is not a source: nothing fitted inside
-        return found.filter { it.first >= 0.4 * best && it.first > minFit && norm(sub(it.second, M.centre)) < 0.9 * rMax }.take(maxN).map { (f, x) ->
+        return found.filterIndexed { i, it -> (it.first >= 0.4 * best || strong[i]) && it.first > minFit && norm(sub(it.second, M.centre)) < 0.9 * rMax }.take(maxN).map { (f, x) ->
             val shares = BANDS.indices.map { M.inBand(x, it) }
             val b = shares.indices.maxByOrNull { shares[it] } ?: -1
             Source(x, f, f / best, if (shares.isEmpty() || shares[b] <= 0) -1 else b, if (b >= 0) shares[b] / max(1e-9, shares.sum()) else 0.0)

@@ -25,6 +25,35 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.16: what and where for every source
+
+- **Signature of every window** (`Signature.window`): 32 band levels from 150 Hz to 12 kHz, its tones
+  (peaks 14 dB over the log-average on both sides, not at a steep edge of the spectrum, frequency
+  refined by parabolic interpolation), crest (peak over mean of 1/16 blocks) and level.
+- **Band-level attribution** (`attributeBands`, `buildFor`): in each window, the candidates of each of
+  the four bands point to one source or another; a source's signature uses only the bands that point
+  to it alone, against the rest of the room band by band. Sources playing at once share every window
+  but rarely a band.
+- **A source's signature**: its own spectrum above the room, centre frequency, breadth (span of the
+  middle 80 % of its power over its centre), its steady tone and the fundamental of a harmonic family
+  (150, 200, 250 Hz → 50 Hz), crest, level fluctuation, share of the time heard, clicks and their
+  period.
+- **What it probably is** (plain rules, shown as "sounds like" with the facts used and a confidence):
+  regular ticking or dripping, crackling/tapping/scratching, electrical hum (50 Hz family, or 60 Hz
+  where the phone's country uses it), motor/fan/engine (with turns a minute), whine or whistle, hiss
+  (leak), voice/TV/music, running water or rustling, rumble (traffic or wind through an open window,
+  boiler, pump).
+- **Where**: distance and side from where you stand (ahead, ahead-right, …) and height above the floor
+  the camera found.
+- **Sources** button on the result: a card per source with what, where, possible causes, the facts,
+  its spectrum and when it was heard; also in Share. Full map moved to More….
+- findSources keeps a quieter source that owns a band no stronger source explains (a rumble under a
+  loud hiss); a ghost in an explained band stays out.
+- Tests (9 new in SignatureTest, 1 in SweepMathTest): hiss → hiss, 120 Hz + harmonics → motor,
+  150/200/250 Hz → electrical hum, 3.2 kHz → whine, irregular clicks → crackling, clicks every 0.8 s
+  → dripping, 300-3000 Hz with 4 Hz syllables → voice; windows to their source 97/100, none wrong;
+  a hiss and a rumble playing at once: both found (4 and 11 cm off) and named hiss and rumble.
+
 ### Version 0.15: faster live map, probability on the camera, echo handling
 
 - **Faster live map**: updated every 0.7 s (was 1.5 s) from the last ~10 s (was ~14 s), one grid row
