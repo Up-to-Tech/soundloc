@@ -39,7 +39,10 @@ class MapView(c: Context) : View(c) {
     /** Legend under the map (full screen only). */
     var legend = true
     @Volatile var data = Data()
-        set(v) { field = v; postInvalidate() }
+        set(v) { field = v; if (v.heatN > 0 && v.heat.size == v.heatN * v.heatN) heatS.set(v.heat, v.heatN, v.heatN) else heatS.clear(); postInvalidateOnAnimation() }
+    // the heat fades from one update to the next (about every 0.7 s) instead of jumping
+    private val heatS = SmoothHeat(durMs = 650, alphaLo = 50, alphaHi = 130)
+    private val heatR = android.graphics.RectF()
 
     private val bandCol = intArrayOf(Color.rgb(178, 132, 255), Color.rgb(89, 182, 255), Color.rgb(255, 138, 76), Color.rgb(255, 214, 102))
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -58,14 +61,11 @@ class MapView(c: Context) : View(c) {
         fun Y(v: Double) = (cy - v * s).toFloat()
         // heat
         if (d.heatN > 0) {
-            val cell = (2 * d.heatR / d.heatN * s).toFloat()
-            for (j in 0 until d.heatN) for (i in 0 until d.heatN) {
-                val x = d.heat[j * d.heatN + i]; if (x < 0.4f) continue
-                val t = ((x - 0.4f) / 0.6f).coerceIn(0f, 1f)
-                p.style = Paint.Style.FILL; p.color = Color.argb((50 + 130 * t).toInt(), 255, (214 - 170 * t).toInt(), (102 - 80 * t).toInt())
-                val u = -d.heatR + (i + 0.5) * 2 * d.heatR / d.heatN; val v = -d.heatR + (j + 0.5) * 2 * d.heatR / d.heatN
-                cv.drawRect(X(u) - cell / 2, Y(v) - cell / 2, X(u) + cell / 2, Y(v) + cell / 2, p)
-            }
+            // smooth: one pixel per cell stretched with filtering; row 0 is the far side (v = -R), so flipped
+            heatR.set(X(-d.heatR), Y(d.heatR), X(d.heatR), Y(-d.heatR))
+            if (compact) { cv.save(); val clip = Path().apply { addRoundRect(0f, 0f, width.toFloat(), height.toFloat(), 24f, 24f, Path.Direction.CW) }; cv.clipPath(clip) }
+            if (heatS.draw(cv, heatR, flipY = true)) postInvalidateOnAnimation()
+            if (compact) cv.restore()
         }
         // floor (lowest surfaces), furniture outlines, the room's rectangle and walls found by the camera
         fun poly(pts: List<DoubleArray>): Path { val q = Path(); pts.forEachIndexed { i, a -> if (i == 0) q.moveTo(X(a[0]), Y(a[1])) else q.lineTo(X(a[0]), Y(a[1])) }; q.close(); return q }

@@ -47,50 +47,91 @@ object SweepMath {
         if (inv) for (i in 0 until n) { re[i] /= n; im[i] /= n }
     }
 
-    /** Stereo window -> up to k candidates; tau = t_ch0 - t_ch1, cos = C*(tau-offset)/spacing. */
-    fun windowCandidates(x0: DoubleArray, x1: DoubleArray, fs: Double, spacing: Double, offset: Double,
-                         k: Int = 3, lo: Double = 200.0, hi: Double = 8000.0, up: Int = 8,
-                         beta: Double = 0.8, rel: Double = 0.5): List<Cand> {
+    /**
+     * The cross-spectrum of one stereo window, computed once and shared by every band: one complex FFT
+     * (channel 0 real, channel 1 imaginary), PHAT-weighted (beta) and unit phasors for the coherence.
+     */
+    class Cross(val wr: DoubleArray, val wi: DoubleArray, val ur: DoubleArray, val ui: DoubleArray, val m: Int, val fs: Double)
+
+    fun cross(x0: DoubleArray, x1: DoubleArray, fs: Double, beta: Double = 0.8): Cross {
         val n = x0.size
         var m = 1; while (m < 2 * n) m *= 2
-        val ar = DoubleArray(m); val ai = DoubleArray(m); val br = DoubleArray(m); val bi = DoubleArray(m)
-        for (i in 0 until n) { val w = 0.5 - 0.5 * cos(2 * PI * i / (n - 1)); ar[i] = x0[i] * w; br[i] = x1[i] * w }
-        fft(ar, ai, false); fft(br, bi, false)
-        val M = m * up; val re = DoubleArray(M); val im = DoubleArray(M)
-        val f0 = ceil(lo / fs * m).toInt(); val f1 = floor(min(hi, fs / 2 - 1) / fs * m).toInt()
+        val zr = DoubleArray(m); val zi = DoubleArray(m)
+        for (i in 0 until n) { val w = 0.5 - 0.5 * cos(2 * PI * i / (n - 1)); zr[i] = x0[i] * w; zi[i] = x1[i] * w }
+        fft(zr, zi, false)
+        val h = m / 2 + 1
+        val wr = DoubleArray(h); val wi = DoubleArray(h); val ur = DoubleArray(h); val ui = DoubleArray(h)
+        for (f in 1 until h) {
+            val g = (m - f) % m
+            // A = (Z[f] + conj Z[m-f]) / 2, B = (Z[f] - conj Z[m-f]) / 2i
+            val ar = 0.5 * (zr[f] + zr[g]); val ai = 0.5 * (zi[f] - zi[g])
+            val br = 0.5 * (zi[f] + zi[g]); val bi = -0.5 * (zr[f] - zr[g])
+            val cr = ar * br + ai * bi; val ci = ai * br - ar * bi; val mg = hypot(cr, ci)
+            if (mg <= 0) continue
+            val gw = 1 / (mg.pow(beta) + 1e-12)
+            wr[f] = cr * gw; wi[f] = ci * gw; ur[f] = cr / mg; ui[f] = ci / mg
+        }
+        return Cross(wr, wi, ur, ui, m, fs)
+    }
+
+    /** The PHAT correlation at [count] lags t0, t0+d, … (in samples), over bins f0..f1. */
+    private fun corrAt(c: Cross, f0: Int, f1: Int, t0: Double, d: Double, count: Int): DoubleArray {
+        val v = DoubleArray(count)
         for (f in f0..f1) {
-            val cr = ar[f] * br[f] + ai[f] * bi[f]; val ci = ai[f] * br[f] - ar[f] * bi[f]
-            val g = 1 / (hypot(cr, ci).pow(beta) + 1e-12)
-            re[f] = cr * g; im[f] = ci * g; re[M - f] = cr * g; im[M - f] = -ci * g
-        }
-        fft(re, im, true)
-        val span = abs(spacing) / C * 1.1
-        val l0 = floor((offset - span) * fs * up).toInt(); val l1 = ceil((offset + span) * fs * up).toInt()
-        val v = DoubleArray(l1 - l0 + 1) { re[(((l0 + it) % M) + M) % M] }
-        val mx = v.maxOrNull() ?: return emptyList()
-        if (mx <= 0) return emptyList()
-        val peaks = (1 until v.size - 1).filter { v[it] >= v[it - 1] && v[it] > v[it + 1] }.sortedByDescending { v[it] }
-        val out = ArrayList<Cand>()
-        lastQuality = 0.0
-        if (peaks.isNotEmpty()) {
-            // PHAT coherence at the best lag: mean of cos(phase error) over the band
-            val lag = (l0 + peaks[0]).toDouble() / up; var sc = 0.0; var nb = 0
-            for (f in f0..f1) {
-                val cr = ar[f] * br[f] + ai[f] * bi[f]; val ci = ai[f] * br[f] - ar[f] * bi[f]; val mg = hypot(cr, ci)
-                if (mg <= 0) continue
-                val ph = 2 * PI * f * lag / m
-                sc += (cr * cos(ph) - ci * sin(ph)) / mg; nb++
+            val wr = c.wr[f]; val wi = c.wi[f]; if (wr == 0.0 && wi == 0.0) continue
+            val w = 2 * PI * f / c.m; val a0 = w * t0; val sr = cos(w * d); val si = sin(w * d)
+            var pr = cos(a0); var pi = sin(a0)
+            for (l in 0 until count) {
+                v[l] += wr * pr - wi * pi
+                val t = pr * sr - pi * si; pi = pr * si + pi * sr; pr = t
             }
-            lastQuality = if (nb > 0) max(0.0, sc / nb) else 0.0
         }
-        for (i in peaks.take(k)) {
-            if (v[i] < rel * v[peaks[0]]) break
-            val y0 = v[i - 1]; val y1 = v[i]; val y2 = v[i + 1]; val d = y0 - 2 * y1 + y2
-            val li = l0 + i + (if (d < 0) 0.5 * (y0 - y2) / d else 0.0)
-            val tau = li / (fs * up)
-            out.add(Cand((C * (tau - offset) / spacing).coerceIn(-1.05, 1.05), v[i]))
+        return v
+    }
+
+    /**
+     * Up to k candidates and the coherence in one band of a [Cross]: the correlation on a half-sample grid over the
+     * lags the mics allow, then each peak refined to 1/16 sample (the same as an 8x upsampled inverse FFT, about 10x cheaper).
+     */
+    fun gcc(c: Cross, spacing: Double, offset: Double, k: Int = 3, lo: Double = 200.0, hi: Double = 8000.0, rel: Double = 0.5): Pair<List<Cand>, Double> {
+        val fs = c.fs; val m = c.m
+        val f0 = max(1, ceil(lo / fs * m).toInt()); val f1 = min(m / 2, floor(min(hi, fs / 2 - 1) / fs * m).toInt())
+        if (f1 <= f0) return Pair(emptyList(), 0.0)
+        val span = abs(spacing) / C * 1.1
+        val t0 = floor((offset - span) * fs * 2) / 2; val t1 = ceil((offset + span) * fs * 2) / 2
+        val n = ((t1 - t0) * 2).roundToInt() + 1
+        val v = corrAt(c, f0, f1, t0, 0.5, n)
+        val mx = v.maxOrNull() ?: return Pair(emptyList(), 0.0)
+        if (mx <= 0) return Pair(emptyList(), 0.0)
+        val coarse = (1 until n - 1).filter { v[it] >= v[it - 1] && v[it] > v[it + 1] }.sortedByDescending { v[it] }.take(k + 2)
+        // refine: 17 points 1/16 sample apart around each coarse peak, then a parabola through the best three
+        val fine = coarse.map { i ->
+            val tc = t0 + i * 0.5; val u = corrAt(c, f0, f1, tc - 0.5, 1.0 / 16, 17)
+            var b = 0; for (q in 1 until 17) if (u[q] > u[b]) b = q
+            val off = if (b in 1..15) { val d = u[b - 1] - 2 * u[b] + u[b + 1]; if (d < 0) 0.5 * (u[b - 1] - u[b + 1]) / d else 0.0 } else 0.0
+            Pair(tc - 0.5 + (b + off) / 16, u[b])
+        }.sortedByDescending { it.second }
+        val kept = ArrayList<Pair<Double, Double>>()
+        for (p in fine) if (kept.none { abs(it.first - p.first) < 0.5 }) kept.add(p)
+        if (kept.isEmpty()) return Pair(emptyList(), 0.0)
+        // PHAT coherence at the best lag: mean of cos(phase error) over the band
+        val lag = kept[0].first; var sc = 0.0; var nb = 0
+        for (f in f0..f1) { val ur = c.ur[f]; val ui = c.ui[f]; if (ur == 0.0 && ui == 0.0) continue
+            val ph = 2 * PI * f * lag / m; sc += ur * cos(ph) - ui * sin(ph); nb++ }
+        val q = if (nb > 0) max(0.0, sc / nb) else 0.0
+        val out = ArrayList<Cand>()
+        for (p in kept.take(k)) {
+            if (p.second < rel * kept[0].second) break
+            out.add(Cand((C * (p.first / fs - offset) / spacing).coerceIn(-1.05, 1.05), p.second))
         }
-        return out
+        return Pair(out, q)
+    }
+
+    /** Stereo window -> up to k candidates; tau = t_ch0 - t_ch1, cos = C*(tau-offset)/spacing. Sets [lastQuality]. */
+    fun windowCandidates(x0: DoubleArray, x1: DoubleArray, fs: Double, spacing: Double, offset: Double,
+                         k: Int = 3, lo: Double = 200.0, hi: Double = 8000.0, beta: Double = 0.8, rel: Double = 0.5): List<Cand> {
+        val (c, q) = gcc(cross(x0, x1, fs, beta), spacing, offset, k, lo, hi, rel)
+        lastQuality = q; return c
     }
 
     /** Coherence of the last window passed to [windowCandidates], 0..1 (not thread-safe: call from one thread). */
@@ -156,8 +197,8 @@ object SweepMath {
         val k = 1 / (2 * sigma * sigma); var s = 0.0
         for (r in idx) {
             val b = P.b[r]; val t = P.t[r]
-            val db = sqrt((x[0] - b[0]).pow(2) + (x[1] - b[1]).pow(2) + (x[2] - b[2]).pow(2))
-            val dt = sqrt((x[0] - t[0]).pow(2) + (x[1] - t[1]).pow(2) + (x[2] - t[2]).pow(2))
+            val b0 = x[0] - b[0]; val b1 = x[1] - b[1]; val b2 = x[2] - b[2]; val t0 = x[0] - t[0]; val t1 = x[1] - t[1]; val t2 = x[2] - t[2]
+            val db = sqrt(b0 * b0 + b1 * b1 + b2 * b2); val dt = sqrt(t0 * t0 + t1 * t1 + t2 * t2)
             val pred = (db - dt) / P.s2; var best = 0.0
             val c = P.c[r]; val w = P.w[r]
             val bd = P.bd[r]
@@ -167,11 +208,30 @@ object SweepMath {
             for (q in c.indices) {
                 if (band != -2 && bd[q] != band) continue
                 if (ex != null && ex.any { abs(it - c[q]) < 2 * sigma }) continue
-                val e = pred - c[q]; val v = w[q] * exp(-e * e * k); if (v > best) best = v
+                val e = pred - c[q]; val z = e * e * k; if (z > 30) continue   // exp(-30): nothing
+                val v = w[q] * exp(-z); if (v > best) best = v
             }
             s += P.q[r] * best
         }
         return s
+    }
+
+    /** [score] over all bands and each band at once (one pass instead of five): out[0] all, out[1 + b] band b. */
+    private fun scoreBands(P: Rows, x: DoubleArray, sigma: Double, out: DoubleArray) {
+        val k = 1 / (2 * sigma * sigma); java.util.Arrays.fill(out, 0.0)
+        val nb = out.size - 1; val best = DoubleArray(nb)
+        for (r in P.b.indices) {
+            val b = P.b[r]; val t = P.t[r]
+            val b0 = x[0] - b[0]; val b1 = x[1] - b[1]; val b2 = x[2] - b[2]; val t0 = x[0] - t[0]; val t1 = x[1] - t[1]; val t2 = x[2] - t[2]
+            val pred = (sqrt(b0 * b0 + b1 * b1 + b2 * b2) - sqrt(t0 * t0 + t1 * t1 + t2 * t2)) / P.s2
+            val c = P.c[r]; val w = P.w[r]; val bd = P.bd[r]; var all = 0.0; java.util.Arrays.fill(best, 0.0)
+            for (q in c.indices) {
+                val e = pred - c[q]; val z = e * e * k; if (z > 30) continue
+                val v = w[q] * exp(-z); if (v > all) all = v
+                val bq = bd[q]; if (bq in 0 until nb && v > best[bq]) best[bq] = v
+            }
+            out[0] += P.q[r] * all; for (i in 0 until nb) out[1 + i] += P.q[r] * best[i]
+        }
     }
 
     private fun nelderMead(f: (DoubleArray) -> Double, x0: DoubleArray, step: Double, iters: Int): Pair<DoubleArray, Double> {
@@ -205,26 +265,23 @@ object SweepMath {
         if (n < 6) return null
         val all = IntArray(n) { it }
         var centre = doubleArrayOf(0.0, 0.0, 0.0); for (p in P.pos) centre = add(centre, scl(p, 1.0 / n))
-        val U = sphere(nDir); val nR = 36
-        val cand = ArrayList<Pair<Double, DoubleArray>>(nDir * nR)
-        for (i in 0 until nR) {
-            val r = 0.15 * (rMax / 0.15).pow(i / (nR - 1.0))
-            for (u in U) { val x = add(centre, scl(u, r)); cand.add(Pair(score(P, all, x, sigma * 2), x)) }
-        }
-        cand.sortByDescending { it.first }
+        val U = sphere(nDir); val nR = 24   // only seeds: the climb refines them (36 distances gave the same answers and ambiguity, slower)
+        val pts = ArrayList<DoubleArray>(nDir * nR)
+        for (i in 0 until nR) { val r = 0.15 * (rMax / 0.15).pow(i / (nR - 1.0)); for (u in U) pts.add(add(centre, scl(u, r))) }
+        val sc = DoubleArray(pts.size)
+        java.util.stream.IntStream.range(0, pts.size).parallel().forEach { sc[it] = score(P, all, pts[it], sigma * 2) }
+        val cand = pts.indices.sortedByDescending { sc[it] }.map { Pair(sc[it], pts[it]) }
         val seeds = ArrayList<DoubleArray>()
         for ((_, x) in cand) { if (seeds.all { norm(sub(it, x)) > 0.4 }) seeds.add(x); if (seeds.size == 6) break }
         fun neg(idx: IntArray, x: DoubleArray) = if (norm(sub(x, centre)) > rMax) 0.0 else -score(P, idx, x, sigma)
-        val best = seeds.map { s -> val r = nelderMead({ neg(all, it) }, s, 0.05, 600); Pair(-r.second, r.first) }.sortedByDescending { it.first }
+        val best = seeds.parallelStream().map { s -> val r = nelderMead({ neg(all, it) }, s, 0.05, 600); Pair(-r.second, r.first) }
+            .collect(java.util.stream.Collectors.toList()).sortedByDescending { it.first }
         val (top, x) = best[0]
         var amb = 0.0; for ((v, p) in best.drop(1)) if (norm(sub(p, x)) > 0.4) amb = max(amb, v / top)
         // spread: re-solve from the best point with windows drawn at random (bootstrap)
         var seed = 12345L; fun rnd(): Double { seed = (seed * 1103515245 + 12345) and 0x7fffffff; return seed / 2147483647.0 }
-        var ss = 0.0
-        repeat(10) {
-            val idx = IntArray(n) { min(n - 1, (rnd() * n).toInt()) }
-            val r = nelderMead({ neg(idx, it) }, x, 0.03, 300); val d = sub(r.first, x); ss += d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
-        }
+        val draws = List(10) { IntArray(n) { min(n - 1, (rnd() * n).toInt()) } }
+        val ss = draws.parallelStream().mapToDouble { idx -> val r = nelderMead({ neg(idx, it) }, x, 0.03, 300); val d = sub(r.first, x); d[0] * d[0] + d[1] * d[1] + d[2] * d[2] }.sum()
         return Result(x, norm(sub(x, centre)), 2 * sqrt(ss / 10), amb, n, centre, top / P.q.sum())
     }
 
@@ -275,11 +332,12 @@ object SweepMath {
     fun bandCandidates(x0: DoubleArray, x1: DoubleArray, fs: Double, spacing: Double, offset: Double,
                        bands: List<Pair<Double, Double>>, bandIds: List<Int>, k: Int = 2): Pair<List<Cand>, Double> {
         val out = ArrayList<Cand>(); var bestQ = 0.0
+        val cr = cross(x0, x1, fs)   // one FFT for all the bands
         for ((i, b) in bands.withIndex()) {
             val hi = min(b.second, fs / 2 - 1); if (hi <= b.first + 50) continue
-            val c = windowCandidates(x0, x1, fs, spacing, offset, k = k, lo = b.first, hi = hi)
+            val (c, q) = gcc(cr, spacing, offset, k = k, lo = b.first, hi = hi)
             val bw = if (bandIds[i] in BAND_WEIGHT.indices) BAND_WEIGHT[bandIds[i]] else 1.0
-            val q = lastQuality; bestQ = max(bestQ, q * bw)
+            bestQ = max(bestQ, q * bw)
             if (q < 0.05) continue
             val top = c.maxOfOrNull { it.w } ?: continue
             for (cd in c) out.add(Cand(cd.cos, bw * q * cd.w / top, bandIds[i]))
@@ -297,6 +355,8 @@ object SweepMath {
         /** 0..1: share of the windows a source at [x] explains. */
         fun at(x: DoubleArray, s: Double = sigma) = score(P, all, x, s) / total
         fun inBand(x: DoubleArray, band: Int, s: Double = sigma) = score(P, all, x, s, band) / total
+        /** at() and inBand() for every band in one pass: out[0] all, out[1 + b] band b, each / total. */
+        fun atAllBands(x: DoubleArray, s: Double, out: DoubleArray) { scoreBands(P, x, s, out); for (i in out.indices) out[i] /= total }
         /** Fit at [x] counting only the cones none of [stronger] already explains. */
         fun atExcluding(x: DoubleArray, stronger: List<DoubleArray>) = score(P, all, x, sigma, excluded = stronger) / total
     }
@@ -326,23 +386,29 @@ object SweepMath {
         for (i in 0 until nR) { val r = 0.15 * (rMax / 0.15).pow(i / (nR - 1.0)); for (u in U) pts.add(add(M.centre, scl(u, r))) }
         // Seeds from each band on its own, then from all bands: a broad low hum must not crowd out a sharp whine.
         val seeds = ArrayList<DoubleArray>()
-        fun seedFrom(score: (DoubleArray) -> Double, n: Int) {
-            val sc = pts.map { Pair(score(it), it) }.sortedByDescending { it.first }
+        // every grid point scored for all bands and each band in one pass, points shared out between the cores
+        val grid = Array(BANDS.size + 1) { DoubleArray(pts.size) }
+        java.util.stream.IntStream.range(0, pts.size).parallel().forEach { i ->
+            val o = DoubleArray(BANDS.size + 1); M.atAllBands(pts[i], M.sigma * 2, o); for (c in o.indices) grid[c][i] = o[c] }
+        fun seedFrom(col: DoubleArray, n: Int) {
+            val order = pts.indices.sortedByDescending { col[it] }
             var added = 0
-            for ((v, x) in sc) { if (v <= 0) break; if (seeds.all { norm(sub(it, x)) > 0.5 }) { seeds.add(x); added++ }; if (added == n) break }
+            for (i in order) { val v = col[i]; val x = pts[i]; if (v <= 0) break; if (seeds.all { norm(sub(it, x)) > 0.5 }) { seeds.add(x); added++ }; if (added == n) break }
         }
-        seedFrom({ M.at(it, M.sigma * 2) }, 6)
-        for (b in BANDS.indices) seedFrom({ M.inBand(it, b, M.sigma * 2) }, 3)
+        seedFrom(grid[0], 6)
+        for (b in BANDS.indices) seedFrom(grid[1 + b], 3)
         // a quieter source can still own its band: a low rumble under a loud hiss explains most of the low band
         // (low bands weigh 0.35, so over all bands it can never reach 40 % of the hiss)
         // ... but only in a band no stronger source already explains (else it is that source's ghost)
         fun strongInBand(x: DoubleArray, stronger: List<DoubleArray>) = BANDS.indices.any { b ->
             M.inBand(x, b) / BAND_WEIGHT[b] >= 0.6 && stronger.none { k -> M.inBand(k, b) / BAND_WEIGHT[b] >= 0.3 } }
         val found = ArrayList<Pair<Double, DoubleArray>>()
-        for (s0 in seeds) {
-            val r = nelderMead({ if (norm(sub(it, M.centre)) > rMax) 0.0 else -M.at(it) }, s0, 0.05, 500)
-            found.add(Pair(-r.second, r.first))
-        }
+        // each seed climbs on its own core
+        val climbed = arrayOfNulls<Pair<Double, DoubleArray>>(seeds.size)
+        java.util.stream.IntStream.range(0, seeds.size).parallel().forEach { i ->
+            val r = nelderMead({ if (norm(sub(it, M.centre)) > rMax) 0.0 else -M.at(it) }, seeds[i], 0.05, 500)
+            climbed[i] = Pair(-r.second, r.first) }
+        for (c in climbed) found.add(c!!)
         // strongest first; the same source if closer than 40 cm or within 10 degrees seen from the sweep
         // (a far peak smears along its ray into several nearby maxima)
         fun same(a: DoubleArray, b: DoubleArray): Boolean { val u = unit(sub(a, M.centre)); val v = unit(sub(b, M.centre))
@@ -497,8 +563,8 @@ object SweepMath {
         val taus = ArrayList<Double>(); val qs = ArrayList<Double>(); val n = 4096; var i = 0
         while (i + n <= a.size) {
             val x0 = DoubleArray(n) { a[i + it].toDouble() }; val x1 = DoubleArray(n) { b[i + it].toDouble() }
-            val c = windowCandidates(x0, x1, fs, 0.3, 0.0, k = 1, lo = 200.0, hi = min(8000.0, fs / 2 - 1))
-            if (c.isNotEmpty()) { taus.add(c[0].cos * 0.3 / C); qs.add(lastQuality) }
+            val (c, q) = gcc(cross(x0, x1, fs), 0.3, 0.0, k = 1, lo = 200.0, hi = min(8000.0, fs / 2 - 1))
+            if (c.isNotEmpty()) { taus.add(c[0].cos * 0.3 / C); qs.add(q) }
             i += n
         }
         fun med(v: List<Double>) = if (v.isEmpty()) Double.NaN else v.sorted()[v.size / 2]

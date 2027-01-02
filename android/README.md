@@ -25,6 +25,23 @@ Download: https://up-to-tech.github.io/soundloc/sweep/app/soundloc-sweep.apk
    4096 samples (85 ms) the two mics give a cone of directions from where ARCore says the
    phone is; **Locate** crosses the cones and pins a marker on the camera image.
 
+### Version 0.17: faster and smoother
+
+- **Per window 7x faster** (10.4 → 1.4 ms on the test machine): one FFT per window shared by the four bands
+  (both channels in one complex FFT), and the correlation computed only at the lags the mics allow (half-sample
+  grid, peaks refined to 1/16 sample) instead of four 65,536-point inverse FFTs. Same answers: 1,188 band-windows
+  compared with the old code, best candidate identical, coherence within 0.002 (SpeedTest).
+- **Audio never waits**: windows are worked out on their own thread, in order; the audio thread only records. On a
+  phone too slow to keep up, a window is dropped rather than everything falling behind.
+- **Locate 2-5x faster**: no `pow(2)` in the inner loop, the grid scored for all bands and each band in one pass,
+  grid points, climbs and bootstrap shared between the cores, 24 distances instead of 36 for the seeds (same errors
+  and same ambiguity on every test). Whole sweep 1.1 → 0.2 s, over time 0.3 → 0.1-0.2 s, mic order 0.9 → 0.4 s,
+  live map 71 → 30 ms.
+- **Camera layer follows the phone**: redrawn about 12 times a second for where the camera points, from a cached
+  volume (live map, or the result of Locate computed once on a 40 x 40 x 8 grid), instead of every 0.7-0.9 s.
+- **Smooth heat**: on the camera and both maps, drawn as soft gradients (one pixel per cell, filtered) and faded from
+  one update to the next instead of blocks that jump.
+
 ### Version 0.16: what and where for every source
 
 - **Signature of every window** (`Signature.window`): 32 band levels from 150 Hz to 12 kHz, its tones

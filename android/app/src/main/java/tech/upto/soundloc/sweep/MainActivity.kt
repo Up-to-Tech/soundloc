@@ -191,7 +191,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         root.addView(srcView, FrameLayout.LayoutParams(-1, -1).apply { setMargins(0, 0, 0, dp(150f).toInt()) })
         root.addView(miniMap, FrameLayout.LayoutParams(dp(165f).toInt(), dp(165f).toInt(), Gravity.TOP or Gravity.START).apply { setMargins(dp(8f).toInt(), dp(290f).toInt(), 0, 0) })
         root.addView(miniChip, FrameLayout.LayoutParams(-2, dp(44f).toInt(), Gravity.TOP or Gravity.START).apply { setMargins(dp(8f).toInt(), dp(290f).toInt(), 0, 0) })
-        gl.post(miniTick)
+        gl.post(miniTick); gl.post(camTick)
         repeat(4) { val o = MarkerView(this, Color.rgb(255, 214, 102)).apply { visibility = View.GONE }; others.add(o); root.addView(o, FrameLayout.LayoutParams(dp(200f).toInt(), dp(90f).toInt())) }
         marker = MarkerView(this).apply { visibility = View.GONE }
         root.addView(marker, FrameLayout.LayoutParams(dp(200f).toInt(), dp(90f).toInt()))
@@ -369,7 +369,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         super.onPause(); arRunning = false; audio.stop(); gl.onPause(); session?.pause()
     }
 
-    override fun onDestroy() { super.onDestroy(); session?.close(); session = null }
+    override fun onDestroy() { super.onDestroy(); winExec.shutdownNow(); layerExec.shutdownNow(); session?.close(); session = null }
 
     private fun runCheck() {
         show(St.CHECK); report.text = ""
@@ -568,7 +568,19 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         return if (abs(p.t - t) > 150_000_000L) null else p
     }
 
+    /** Windows are worked out on their own thread, in order, so the audio thread only records (and never falls behind). */
+    private val winExec = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "windows").apply { priority = Thread.NORM_PRIORITY + 1 } }
+    private val winQueued = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var winDropped = 0
+
     override fun onWindow(x0: DoubleArray, x1: DoubleArray, centreNanos: Long) {
+        // a slow phone: drop a window rather than fall further and further behind
+        if (winQueued.get() > 8) { winDropped++; return }
+        winQueued.incrementAndGet()
+        winExec.execute { try { processWindow(x0, x1, centreNanos) } catch (e: Exception) { android.util.Log.w("SoundLoc", "window", e) } finally { winQueued.decrementAndGet() } }
+    }
+
+    private fun processWindow(x0: DoubleArray, x1: DoubleArray, centreNanos: Long) {
         val p = nearestPose(centreNanos) ?: return
         val fs = audio.fs.toDouble()
         val picked = !(bandLo <= 200.0 && bandHi in 7999.0..8001.0)
@@ -593,7 +605,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
 
     // ------------------------------------------------------------------ sweep
     private fun newSweep() {
-        synchronized(meas) { meas.clear() }; synchronized(poses) { poses.clear() }; result = null; clicks = 0; orderSign = 1.0; sweepT0 = 0L; onsets = 0
+        synchronized(meas) { meas.clear() }; synchronized(poses) { poses.clear() }; result = null; resultVol = null; clicks = 0; orderSign = 1.0; sweepT0 = 0L; onsets = 0
         guideFrame = null; guideT0 = SystemClock.uptimeMillis(); live.reset(); jumps = 0; lastCam = null
         sweepStartCam = null; movedFar = false; synchronized(levels) { levels.clear() }
         audio.rawReset(); audio.rawOn = true
@@ -1097,15 +1109,12 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         val centre = doubleArrayOf(cam[0], cam[1], cam[2])
         val srcs = if (st == St.RESULT) sources else emptyList()
         val full = mapOpen; val small = miniOn && !mapOpen
-        val layer = camLayer && (st == St.READY || st == St.SWEEP)
         miniBusy = true
         thread {
             try {
                 liveUpdate(cam)
                 if (small) { val d = mapData(centre, F, null, srcs, liveNote, n = 24, rh = 3.0); runOnUiThread { miniMap.data = d } }
                 if (full) { val d = mapData(centre, F, null, srcs, liveNote, n = 40, rh = 4.0); runOnUiThread { if (mapOpen) mapView.data = d } }
-                val cl = if (layer) liveCameraLayer() else null
-                runOnUiThread { if (layer && (st == St.READY || st == St.SWEEP)) { if (cl != null) { heat.set(cl, heatCols, heatRows); heat.visibility = View.VISIBLE } else heat.visibility = View.GONE } }
             } finally { miniBusy = false }
         }
     } }
@@ -1155,6 +1164,21 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
 
     private val LH = doubleArrayOf(-1.2, -0.6, 0.0, 0.4)
 
+    /** Probability on a grid of n x n cells of [cell] m at a few [heights] around [o]: looked up many times a second. */
+    private class Vol(val o: DoubleArray, val n: Int, val cell: Double, val heights: DoubleArray, val v: FloatArray) {
+        fun at(x: Double, y: Double, z: Double): Float {
+            val dy = y - o[1]; if (dy < heights.first() - 0.3 || dy > heights.last() + 0.3) return 0f
+            var h = 0; for (k in heights.indices) if (abs(heights[k] - dy) < abs(heights[h] - dy)) h = k
+            val i = floor((x - o[0]) / cell + n / 2).toInt(); val j = floor((z - o[2]) / cell + n / 2).toInt()
+            if (i !in 0 until n || j !in 0 until n) return 0f
+            return v[(h * n + j) * n + i]
+        }
+    }
+    /** The result of Locate as a volume, for the camera layer (the model itself is far too slow to ask 12 times a second). */
+    @Volatile private var resultVol: Vol? = null
+    private fun liveVol(): Vol? { val o = liveOrigin ?: return null
+        return synchronized(liveLock) { if (liveGrid.size != LH.size * LN * LN) null else Vol(o, LN, LC, LH, liveGrid.copyOf()) } }
+
     /** Live probability on the floor plan: the best of the four heights. */
     private fun liveAt(x: Double, z: Double): Float {
         val o = liveOrigin ?: return 0f
@@ -1163,18 +1187,8 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
         return synchronized(liveLock) { if (liveGrid.size != LH.size * LN * LN) 0f else LH.indices.maxOf { liveGrid[(it * LN + j) * LN + i] } }
     }
 
-    /** Live probability at a point in space (nearest height), for the camera layer. */
-    private fun liveAt3(x: Double, y: Double, z: Double): Float {
-        val o = liveOrigin ?: return 0f
-        val dy = y - o[1]; if (dy < LH.first() - 0.3 || dy > LH.last() + 0.3) return 0f
-        val h = LH.indices.minByOrNull { abs(LH[it] - dy) }!!
-        val i = floor((x - o[0]) / LC + LN / 2).toInt(); val j = floor((z - o[2]) / LC + LN / 2).toInt()
-        if (i !in 0 until LN || j !in 0 until LN) return 0f
-        return synchronized(liveLock) { if (liveGrid.size != LH.size * LN * LN) 0f else liveGrid[(h * LN + j) * LN + i] }
-    }
-
-    /** The live probability along each line of sight of the camera image. */
-    private fun liveCameraLayer(): FloatArray? {
+    /** The probability in [vol] along each line of sight of the camera image. */
+    private fun cameraLayer(vol: Vol): FloatArray? {
         val vp = vpSnap ?: return null; val cam = camSnap ?: return null
         val inv = FloatArray(16); Matrix.invertM(inv, 0, vp, 0)
         val dists = doubleArrayOf(0.3, 0.5, 0.75, 1.0, 1.4, 1.9, 2.5, 3.3, 4.3)
@@ -1183,7 +1197,7 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
             val nx = -1f + (i + 0.5f) * 2f / heatCols; val ny = 1f - (j + 0.5f) * 2f / heatRows
             val far = FloatArray(4); Matrix.multiplyMV(far, 0, inv, 0, floatArrayOf(nx, ny, 1f, 1f), 0)
             val dir = SweepMath.unit(doubleArrayOf(far[0] / far[3] - cam[0], far[1] / far[3] - cam[1], far[2] / far[3] - cam[2]))
-            var best = 0f; for (d in dists) best = max(best, liveAt3(cam[0] + dir[0] * d, cam[1] + dir[1] * d, cam[2] + dir[2] * d))
+            var best = 0f; for (d in dists) best = max(best, vol.at(cam[0] + dir[0] * d, cam[1] + dir[1] * d, cam[2] + dir[2] * d))
             v[j * heatCols + i] = best; if (best >= 0.4f) any = true
         }
         return if (any) v else null
@@ -1296,29 +1310,37 @@ class MainActivity : Activity(), GLSurfaceView.Renderer, AudioCapture.Listener {
 
     /** Acoustic-camera view: about once a second, the fit of a source along each screen direction, shown as heat. */
     private val heatCols = 18; private val heatRows = 36
+    /** After Locate: the model on a 40 x 40 x 8 volume around the sweep (once, in parallel), then the camera layer follows the phone. */
     private fun startHeat() {
-        val tick = object : Runnable { override fun run() {
-            if (st != St.RESULT) { heat.visibility = View.GONE; return }
-            val m = model; val vp = vpSnap; val cam = camSnap
-            if (m == null || vp == null || cam == null) { gl.postDelayed(this, 500); return }
-            val norm = sources.firstOrNull()?.fit ?: 0.3
-            thread {
-                val inv = FloatArray(16); Matrix.invertM(inv, 0, vp, 0)
-                val dists = doubleArrayOf(0.25, 0.4, 0.6, 0.85, 1.2, 1.7, 2.4, 3.4, 5.0)
-                val v = FloatArray(heatCols * heatRows)
-                for (j in 0 until heatRows) for (i in 0 until heatCols) {
-                    val nx = -1f + (i + 0.5f) * 2f / heatCols; val ny = 1f - (j + 0.5f) * 2f / heatRows
-                    val far = FloatArray(4); Matrix.multiplyMV(far, 0, inv, 0, floatArrayOf(nx, ny, 1f, 1f), 0)
-                    val dir = SweepMath.unit(doubleArrayOf(far[0] / far[3] - cam[0], far[1] / far[3] - cam[1], far[2] / far[3] - cam[2]))
-                    var best = 0.0; for (d in dists) best = max(best, m.at(SweepMath.add(cam, SweepMath.scl(dir, d))))
-                    v[j * heatCols + i] = best.toFloat()
-                }
-                contrast(v, norm)
-                runOnUiThread { if (st == St.RESULT) { heat.set(v, heatCols, heatRows); gl.postDelayed(this, 900) } }
-            }
-        } }
-        gl.post(tick)
+        val m = model ?: return; val c = result?.centre ?: camSnap ?: return
+        val norm = sources.firstOrNull()?.fit ?: 0.3
+        resultVol = null
+        thread {
+            val n = 40; val cell = 0.25; val hs = doubleArrayOf(-1.5, -1.1, -0.7, -0.35, 0.0, 0.35, 0.7, 1.1)
+            val v = FloatArray(hs.size * n * n)
+            java.util.stream.IntStream.range(0, n).parallel().forEach { j ->
+                for (i in 0 until n) for (h in hs.indices)
+                    v[(h * n + j) * n + i] = m.at(doubleArrayOf(c[0] + (i - n / 2 + 0.5) * cell, c[1] + hs[h], c[2] + (j - n / 2 + 0.5) * cell)).toFloat() }
+            contrast(v, norm)
+            if (model === m) resultVol = Vol(c.copyOf(), n, cell, hs, v)
+        }
     }
+
+    /** About 12 times a second: the camera layer redrawn for where the phone points now (live map, or the result after Locate). */
+    @Volatile private var camBusy = false
+    private val layerExec = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "layer") }
+    private val camTick: Runnable = object : Runnable { override fun run() {
+        gl.postDelayed(this, 80)
+        val vol = when { st == St.RESULT -> resultVol; camLayer && (st == St.READY || st == St.SWEEP) -> liveVol(); else -> null }
+        if (vol == null) { if (heat.visibility != View.GONE && st != St.RESULT) heat.visibility = View.GONE; return }
+        if (camBusy) return
+        camBusy = true
+        layerExec.execute {
+            try { val cl = cameraLayer(vol)
+                runOnUiThread { if (cl != null) { heat.set(cl, heatCols, heatRows); heat.visibility = View.VISIBLE } else if (st != St.RESULT) heat.visibility = View.GONE }
+            } finally { camBusy = false }
+        }
+    } }
 
     // ------------------------------------------------------------------ GL thread
     override fun onSurfaceCreated(g: GL10?, c: EGLConfig?) {
@@ -1497,19 +1519,13 @@ class SpectrumView(c: Context, private val onPick: (Double, Double) -> Unit) : V
 
 /** The acoustic-camera layer: each cell's colour is how well a source in that direction explains the sweep. */
 class HeatView(c: Context) : View(c) {
-    private var v = FloatArray(0); private var cols = 1; private var rows = 1
-    private val p = Paint()
-    fun set(values: FloatArray, c: Int, r: Int) { v = values; cols = c; rows = r; invalidate() }
+    // updated about 12 times a second: a short fade is enough to hide every step
+    private val h = SmoothHeat(durMs = 250)
+    private val r = android.graphics.RectF()
+    fun set(values: FloatArray, c: Int, r: Int) { h.set(values, c, r); postInvalidateOnAnimation() }
     override fun onDraw(c: Canvas) {
-        if (v.isEmpty()) return
-        val cw = width.toFloat() / cols; val ch = height.toFloat() / rows
-        for (j in 0 until rows) for (i in 0 until cols) {
-            val x = v[j * cols + i]; if (x < 0.4f) continue
-            val t = ((x - 0.4f) / 0.6f).coerceIn(0f, 1f)
-            // yellow -> orange -> red as the fit rises, more opaque near the best source
-            p.color = Color.argb((60 + 120 * t).toInt(), 255, (214 - 170 * t).toInt(), (102 - 80 * t).toInt())
-            c.drawRect(i * cw, j * ch, (i + 1) * cw, (j + 1) * ch, p)
-        }
+        r.set(0f, 0f, width.toFloat(), height.toFloat())
+        if (h.draw(c, r)) postInvalidateOnAnimation()
     }
 }
 
